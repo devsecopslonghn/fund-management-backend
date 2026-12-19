@@ -239,7 +239,7 @@ Requirements are grouped into 8 modules (A–H). Format: `FR-[Module]-[No.]`.
 
 | ID | Requirement | Note |
 |---|---|---|
-| FR-H-01 | Admin logs in via username/password or Google OAuth, with optional 2FA (recommended, not mandatory for MVP). | |
+| FR-H-01 | Local credentials or Keycloak OIDC with PKCE. Set FUND_SSO_ISSUER to the trusted realm URL to enable bearer authentication. | Every current and future user of the fund-management client has Super Admin rights in this application. Disable self-registration. |
 | FR-H-02 | At least two permission levels: Super Admin (full control, system config, mailbox connection) and Admin (day-to-day: expenses, transaction review). | Anticipates a second treasurer |
 | FR-H-03 | System configuration (monitored bank account, default contribution rate, auto-reconciliation threshold, reminder schedule) is managed via the Admin UI, not hard-coded. | |
 | FR-H-04 | All create, edit, deactivate, expense, reconciliation, report and configuration operations require authenticated Admin authorization. Anonymous access includes the public payment dashboard and QR creation, but no mutation other than creating a durable payment intent. | Enforce on API, not only in the UI |

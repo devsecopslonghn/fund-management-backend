@@ -142,7 +142,7 @@ paths:
   /admin/members:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listMembers
       parameters:
         - { name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }
@@ -151,7 +151,7 @@ paths:
         '200': { description: Admin member page, content: { application/json: { schema: { $ref: '#/components/schemas/MemberPage' } } } }
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: createMember
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MemberUpsertRequest' } } } }
       responses:
@@ -160,35 +160,35 @@ paths:
   /admin/members/{memberId}:
     put:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: updateMember
       parameters: [{ name: memberId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MemberUpsertRequest' } } } }
       responses: { '200': { description: Updated member, content: { application/json: { schema: { $ref: '#/components/schemas/Member' } } } } }
     delete:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: deactivateMember
       parameters: [{ name: memberId, in: path, required: true, schema: { type: string } }]
       responses: { '204': { description: Member soft-deactivated } }
   /admin/members/{memberId}/magic-link:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: regenerateMagicLink
       parameters: [{ name: memberId, in: path, required: true, schema: { type: string } }]
       responses: { '200': { description: New one-time link value, content: { application/json: { schema: { $ref: '#/components/schemas/MagicLink' } } } } }
   /admin/payment-plans:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listPaymentPlans
       parameters: [{ name: year, in: query, required: true, schema: { type: integer, minimum: 2000, maximum: 9999 } }]
       responses: { '200': { description: Annual master plan grid, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentPlanPage' } } } } }
   /admin/members/{memberId}/payment-plan:
     put:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: savePaymentPlan
       parameters: [{ name: memberId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentPlanRequest' } } } }
@@ -196,34 +196,34 @@ paths:
   /admin/dues/generate:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: generateDuePeriods
       parameters: [{ name: month, in: query, required: true, schema: { type: string, pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } }]
       responses: { '200': { description: Idempotent generation result, content: { application/json: { schema: { $ref: '#/components/schemas/GenerationResult' } } } } }
   /admin/dues/generate-year:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: generateDuePeriodsForYear
       parameters: [{ name: year, in: query, required: true, schema: { type: integer, minimum: 2000, maximum: 9999 } }]
       responses: { '200': { description: Idempotent generation from member master plans, content: { application/json: { schema: { $ref: '#/components/schemas/YearGenerationResult' } } } } }
   /admin/dues:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listDuePeriods
       parameters: [{ name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }, { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }, { name: month, in: query, schema: { type: string, pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } }, { name: memberId, in: query, schema: { type: string } }]
       responses: { '200': { description: Paged admin due periods, content: { application/json: { schema: { $ref: '#/components/schemas/DuePeriodPage' } } } } }
   /admin/dues/{dueId}:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getDuePeriod
       parameters: [{ name: dueId, in: path, required: true, schema: { type: string } }]
       responses: { '200': { description: Due period detail, content: { application/json: { schema: { $ref: '#/components/schemas/AdminDuePeriod' } } } } }
     put:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: adjustDuePeriod
       parameters: [{ name: dueId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/DueAdjustmentRequest' } } } }
@@ -231,7 +231,7 @@ paths:
   /admin/payments:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: recordManualPayment
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentRequest' } } } }
       responses:
@@ -240,72 +240,72 @@ paths:
   /admin/expenses:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listExpenses
       parameters: [{ name: from, in: query, schema: { type: string, format: date } }, { name: to, in: query, schema: { type: string, format: date } }, { name: category, in: query, schema: { type: string } }]
       responses: { '200': { description: Expenses, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Expense' } } } } } }
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: createExpense
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ExpenseRequest' } } } }
       responses: { '201': { description: Expense, content: { application/json: { schema: { $ref: '#/components/schemas/Expense' } } } } }
   /admin/expenses/{expenseId}:
     put:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: updateExpense
       parameters: [{ name: expenseId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ExpenseRequest' } } } }
       responses: { '200': { description: Expense, content: { application/json: { schema: { $ref: '#/components/schemas/Expense' } } } } }
     delete:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: deleteExpense
       parameters: [{ name: expenseId, in: path, required: true, schema: { type: string } }]
       responses: { '204': { description: Soft-deleted expense } }
   /admin/dashboard:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getAdminDashboard
       responses: { '200': { description: Dashboard including private late-payer data, content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } } }
   /admin/statistics:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getStatistics
       responses: { '200': { description: Dashboard statistics, content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } } }
   /admin/reports/expenses:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getExpenseReport
       parameters: [{ name: from, in: query, schema: { type: string, format: date } }, { name: to, in: query, schema: { type: string, format: date } }]
       responses: { '200': { description: Expense totals and category/month breakdown, content: { application/json: { schema: { $ref: '#/components/schemas/ExpenseReport' } } } } }
   /admin/reports/expenses/export:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: exportExpensesCsv
       responses: { '200': { description: UTF-8 CSV export, content: { text/csv: { schema: { type: string, format: binary } } } } }
   /admin/reports/export:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: exportFundSummaryCsv
       parameters: [{ name: from, in: query, schema: { type: string, format: date } }, { name: to, in: query, schema: { type: string, format: date } }]
       responses: { '200': { description: UTF-8 monthly income/expense summary CSV, content: { text/csv: { schema: { type: string, format: binary } } } } }
   /admin/settings:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       description: Requires SUPER_ADMIN; response excludes secret values.
       operationId: getSettings
       responses: { '200': { description: Effective settings without secret values, content: { application/json: { schema: { $ref: '#/components/schemas/Settings' } } } } }
     put:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       description: Requires SUPER_ADMIN. smtpSecretRef is an external reference only.
       operationId: updateSettings
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SettingsRequest' } } } }
@@ -313,13 +313,13 @@ paths:
   /admin/ingestion/status:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getIngestionStatus
       responses: { '200': { description: Feature and provider status, content: { application/json: { schema: { $ref: '#/components/schemas/IngestionStatus' } } } } }
   /admin/gmail/oauth/start:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: startGmailOAuth
       description: SUPER_ADMIN only. Starts short-lived one-time state authorization with Gmail readonly scope and PKCE S256.
       responses: { '200': { description: Authorization URL, content: { application/json: { schema: { $ref: '#/components/schemas/GmailOAuthStart' } } } } }
@@ -340,33 +340,33 @@ paths:
   /admin/gmail/oauth/status:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getGmailOAuthStatus
       responses: { '200': { description: Connection status without tokens, content: { application/json: { schema: { $ref: '#/components/schemas/GmailOAuthStatus' } } } } }
   /admin/gmail/health:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getGmailHealth
       description: Returns redacted Gmail OAuth, polling, and Pub/Sub operational diagnostics for early failure detection.
       responses: { '200': { description: Gmail ingestion health, content: { application/json: { schema: { $ref: '#/components/schemas/GmailHealth' } } } } }
   /admin/gmail/oauth/disconnect:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: disconnectGmailOAuth
       responses: { '204': { description: Encrypted credential removed } }
   /admin/gmail/pubsub/watch:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: registerGmailPubSubWatch
       description: SUPER_ADMIN only. Registers or renews Gmail users.watch and stores the history cursor. Requires Pub/Sub topic configuration.
       responses: { '200': { description: Watch registration state, content: { application/json: { schema: { $ref: '#/components/schemas/GmailWatchState' } } } } }
   /admin/gmail/pubsub/diagnostic-messages:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: diagnoseGmailThread
       description: SUPER_ADMIN only. Reads one Gmail message or thread with the existing gmail.readonly OAuth credential. Returns redacted MIME metadata and parser output only; never returns raw MIME, OAuth material, or writes ledger data.
       parameters: [{ name: messageId, in: query, required: false, schema: { type: string, maxLength: 255 } }, { name: threadId, in: query, required: false, schema: { type: string, maxLength: 255 } }]
@@ -382,28 +382,28 @@ paths:
   /admin/reconciliation/ingest:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: ingestBankMessage
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BankTransactionIngestionRequest' } } } }
       responses: { '201': { description: Idempotent bank ledger record, content: { application/json: { schema: { $ref: '#/components/schemas/BankTransaction' } } } } }
   /admin/reconciliation/review:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listReconciliationReviewQueue
       parameters: [{ name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }, { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }]
       responses: { '200': { description: Ranked manual review queue, content: { application/json: { schema: { $ref: '#/components/schemas/ReconciliationPage' } } } } }
   /admin/reconciliation/matched:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listMatchedBankTransactions
       parameters: [{ name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }, { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }]
       responses: { '200': { description: Matched transactions available for audited reversal, content: { application/json: { schema: { $ref: '#/components/schemas/ReconciliationPage' } } } } }
   /admin/reconciliation/{transactionId}/review:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: reviewBankTransaction
       parameters: [{ name: transactionId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReconciliationReviewRequest' } } } }
@@ -411,7 +411,7 @@ paths:
   /admin/reconciliation/{transactionId}/reverse:
     post:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: reverseMatchedBankTransaction
       parameters: [{ name: transactionId, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentReversalRequest' } } } }
@@ -419,7 +419,7 @@ paths:
   /admin/audit-logs:
     get:
       tags: [Admin]
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: listAuditLogs
       parameters: [{ name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }, { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }, { name: entityType, in: query, schema: { type: string } }]
       responses: { '200': { description: Immutable financial audit events, content: { application/json: { schema: { $ref: '#/components/schemas/AuditLogPage' } } } } }
@@ -427,7 +427,7 @@ paths:
     post:
       tags: [Admin]
       operationId: repairMemberDues
-      security: [{ basicAuth: [] }]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
       description: |
         Super Admin only. Previews or applies a repair for exactly one active member/year.
         Creates missing configured annual periods and consumes existing FIFO credit only;
@@ -457,7 +457,7 @@ paths:
         '409': { description: Missing/stale preview or inconsistent ledger; no repair committed }
 
 components:
-  securitySchemes: { basicAuth: { type: http, scheme: basic } }
+  securitySchemes: { basicAuth: { type: http, scheme: basic }, fundBearer: { type: http, scheme: bearer, bearerFormat: JWT } }
   parameters:
     MagicToken: { name: token, in: path, required: true, schema: { type: string, minLength: 32 }, description: Non-guessable bearer-like link value; never log or persist client-side. }
   responses:
