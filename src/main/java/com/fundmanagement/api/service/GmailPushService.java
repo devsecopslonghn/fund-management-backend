@@ -32,7 +32,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.context.event.EventListener;
-import org.springframework.beans.factory.annotation.Autowired;
+
 
 /** Gmail push adapter. Polling remains the recovery path for delayed/dropped notifications. */
 @Service
@@ -43,6 +43,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 public class GmailPushService {
   public static final String WATCH_ID = "singleton";
   private static final Logger log = LoggerFactory.getLogger(GmailPushService.class);
+  private final GmailPollingLeaseService lease;
+  private final SettingsService settings;
   private final GmailProperties properties;
   private final GmailMailboxIngestionPort mailbox;
   private final GmailOAuthService oauth;
@@ -54,20 +56,45 @@ public class GmailPushService {
   private final GmailIngestionHealthService health;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
-  @Autowired public GmailPushService(GmailProperties properties, GmailMailboxIngestionPort mailbox, GmailOAuthService oauth,
-      GmailWatchStateRepository watches, GmailPushEventRepository events, GmailCredentialRepository credentials,
-      IngestionService ingestion, ObjectMapper mapper) {
-    this(properties, mailbox, oauth, watches, events, credentials, ingestion, mapper, null);
-  }
-
   public GmailPushService(GmailProperties properties, GmailMailboxIngestionPort mailbox, GmailOAuthService oauth,
       GmailWatchStateRepository watches, GmailPushEventRepository events, GmailCredentialRepository credentials,
-      IngestionService ingestion, ObjectMapper mapper, GmailIngestionHealthService health) {
+      IngestionService ingestion, ObjectMapper mapper, GmailIngestionHealthService health,
+      GmailPollingLeaseService lease, SettingsService settings) {
+    this.lease = lease;
+    this.settings = settings;
     this.properties = properties; this.mailbox = mailbox; this.oauth = oauth; this.watches = watches;
     this.events = events; this.credentials = credentials; this.ingestion = ingestion; this.mapper = mapper; this.health = health;
   }
 
+  public boolean healthy() {
+    var state = watches.findById(WATCH_ID).orElse(null);
+    return state != null && properties.getPubsubTopicName().equals(state.topicName)
+        && receiving(state, health.snapshot(), Instant.now());
+  }
+
+  public static boolean receiving(GmailWatchStateDocument state, GmailIngestionHealthService.Snapshot health, Instant now) {
+    var success = health.lastPushSuccessAt();
+    return state != null && state.expirationAt != null && state.expirationAt.isAfter(now)
+        && state.registeredAt != null && success != null && !success.isBefore(state.registeredAt)
+        && (health.lastPushFailureAt() == null || success.isAfter(health.lastPushFailureAt()));
+  }
+
   public GmailWatchStateDocument registerWatch() {
+    return watch(false);
+  }
+
+  private GmailWatchStateDocument watch(boolean onlyIfDue) {
+    var lock = lease.tryAcquire().orElseThrow(() -> new IllegalStateException("Gmail worker busy"));
+    try {
+      var current = watches.findById(WATCH_ID).orElse(null);
+      if (onlyIfDue && current != null && current.expirationAt != null &&
+          current.expirationAt.isAfter(Instant.now().plus(Duration.ofHours(Math.max(1,properties.getWatchRenewalHours()))))
+          && properties.getPubsubTopicName().equals(current.topicName)) return current;
+      return register();
+    } finally { lease.release(lock); }
+  }
+
+  private GmailWatchStateDocument register() {
     if (properties.getPubsubTopicName() == null || properties.getPubsubTopicName().isBlank()) {
       throw new IllegalStateException("Gmail Pub/Sub topic is not configured");
     }
@@ -85,8 +112,10 @@ public class GmailPushService {
       String historyId = result.path("historyId").asText("");
       if (historyId.isBlank()) throw new IllegalStateException("Gmail watch response did not contain historyId");
       GmailWatchStateDocument state = watches.findById(WATCH_ID).orElseGet(GmailWatchStateDocument::new);
+      if (state.historyId == null || !mailboxName.equals(state.mailbox) ||
+          !properties.getPubsubTopicName().equals(state.topicName)) state.historyId = historyId;
       state.id = WATCH_ID; state.mailbox = mailboxName; state.topicName = properties.getPubsubTopicName();
-      state.historyId = historyId; state.expirationAt = expiration(result.path("expiration").asText(""));
+      state.expirationAt = expiration(result.path("expiration").asText(""));
       state.registeredAt = Instant.now(); watches.save(state);
       log.info("Gmail Pub/Sub watch registered; expiration={}", state.expirationAt);
       return state;
@@ -110,7 +139,7 @@ public class GmailPushService {
     try {
       Optional<GmailWatchStateDocument> current = watches.findById(WATCH_ID);
       Instant threshold = Instant.now().plus(Duration.ofHours(Math.max(1, properties.getWatchRenewalHours())));
-      if (current.isEmpty() || current.get().expirationAt == null || current.get().expirationAt.isBefore(threshold)) registerWatch();
+      if (current.isEmpty() || current.get().expirationAt == null || current.get().expirationAt.isBefore(threshold) || !properties.getPubsubTopicName().equals(current.get().topicName)) watch(true);
     } catch (RuntimeException ex) {
       log.warn("Gmail Pub/Sub watch renewal failed: {}", safeMessage(ex));
     }
@@ -118,7 +147,14 @@ public class GmailPushService {
 
   /** Processes a Pub/Sub push envelope. Replayed message ids are acknowledged safely. */
   public void process(JsonNode envelope) {
-    if (health != null) health.pushReceived();
+    var config = settings.ingestionStatus();
+    if (!config.enabled() || !config.gmailEnabled()) throw new IllegalStateException("Gmail disabled");
+    var lock = lease.tryAcquire().orElseThrow(() -> new IllegalStateException("Gmail worker busy"));
+    try { processLocked(envelope); } finally { lease.release(lock); }
+  }
+
+  private void processLocked(JsonNode envelope) {
+    health.pushReceived();
     JsonNode message = envelope == null ? null : envelope.path("message");
     String messageId = message == null ? "" : message.path("messageId").asText("");
     String encodedData = message == null ? "" : message.path("data").asText("");
@@ -136,7 +172,11 @@ public class GmailPushService {
     try {
       GmailWatchStateDocument state = watches.findById(WATCH_ID).orElseThrow(() -> new IllegalStateException("Gmail watch cursor is not initialized"));
       if (compare(historyId, state.historyId) > 0) {
-        List<MailboxIngestionPort.MailboxMessage> messages = mailbox.fetchMessagesSinceHistoryId(state.historyId);
+        List<MailboxIngestionPort.MailboxMessage> messages;
+        try { messages = mailbox.fetchMessagesSinceHistoryId(state.historyId); }
+        catch (GmailMailboxIngestionPort.ExpiredHistory expired) {
+          messages = mailbox.fetchSacombankMessages();
+        }
         for (MailboxIngestionPort.MailboxMessage candidate : messages) {
           try {
             ingestion.ingest(new com.fundmanagement.api.dto.ApiDtos.BankTransactionIngestionRequest(candidate.providerMessageId(), candidate.rawPayload()));
@@ -148,12 +188,12 @@ public class GmailPushService {
           }
         }
         if (compare(historyId, state.historyId) > 0) state.historyId = historyId;
-        state.lastNotificationAt = Instant.now(); watches.save(state);
       }
+      state.lastNotificationAt = Instant.now(); watches.save(state);
       event.status = "COMPLETED"; event.completedAt = Instant.now(); events.save(event);
-      if (health != null) health.pushSucceeded();
+      health.pushSucceeded();
     } catch (RuntimeException failure) {
-      if (health != null) health.pushFailed(failure);
+      health.pushFailed(failure);
       event.status = "FAILED"; event.failureReason = safeMessage(failure); events.save(event); throw failure;
     }
   }

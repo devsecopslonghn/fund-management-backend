@@ -29,6 +29,15 @@ class GmailPushServiceTest {
   @Mock GmailPushEventRepository events;
   @Mock GmailCredentialRepository credentials;
   @Mock IngestionService ingestion;
+  @Mock GmailPollingLeaseService lease;
+  @Mock SettingsService settings;
+  @Mock GmailIngestionHealthService health;
+
+  @org.junit.jupiter.api.BeforeEach void enable() {
+    when(lease.tryAcquire()).thenReturn(Optional.of(new GmailPollingLeaseService.LeaseHandle("owner","test")));
+    when(settings.ingestionStatus()).thenReturn(
+        new com.fundmanagement.api.dto.ApiDtos.IngestionStatusResponse(true,true,false,"","gmail"));
+  }
 
   @Test void notificationUsesHistoryCursorAndDuplicateDeliveryIsIdempotent() throws Exception {
     GmailProperties properties = properties();
@@ -39,7 +48,7 @@ class GmailPushServiceTest {
     when(events.findById("pubsub-1")).thenReturn(Optional.empty(), Optional.of(completed("pubsub-1")));
     when(mailbox.fetchMessagesSinceHistoryId("100")).thenReturn(java.util.List.of(new MailboxIngestionPort.MailboxMessage("gmail-1", "raw")));
     doAnswer(invocation -> { ((GmailPushEventDocument) invocation.getArgument(0)).status = "COMPLETED"; return invocation.getArgument(0); }).when(events).save(any());
-    GmailPushService service = new GmailPushService(properties, mailbox, oauth, watches, events, credentials, ingestion, new ObjectMapper());
+    GmailPushService service = new GmailPushService(properties, mailbox, oauth, watches, events, credentials, ingestion, new ObjectMapper(), health, lease, settings);
     JsonNode envelope = new ObjectMapper().readTree(envelope("pubsub-1", "fund@example.test", "101"));
     service.process(envelope); service.process(envelope);
     verify(mailbox, times(1)).fetchMessagesSinceHistoryId("100");
@@ -60,9 +69,23 @@ class GmailPushServiceTest {
     doAnswer(invocation -> { ((GmailPushEventDocument) invocation.getArgument(0)).status = "COMPLETED"; return invocation.getArgument(0); }).when(events).save(any());
     doThrow(new IllegalArgumentException("Bank message was not for the configured receiving account"))
         .when(ingestion).ingest(argThat(request -> "gmail-out".equals(request.providerMessageId())));
-    GmailPushService service = new GmailPushService(properties, mailbox, oauth, watches, events, credentials, ingestion, new ObjectMapper());
+    GmailPushService service = new GmailPushService(properties, mailbox, oauth, watches, events, credentials, ingestion, new ObjectMapper(), health, lease, settings);
     service.process(new ObjectMapper().readTree(envelope("pubsub-2", "fund@example.test", "101")));
     verify(ingestion, times(2)).ingest(any());
+    assertThat(state.historyId).isEqualTo("101");
+  }
+
+  @Test void expiredHistoryRecoversBeforeMovingCursor() throws Exception {
+    var state = new GmailWatchStateDocument();
+    state.historyId = "100";
+    when(watches.findById("singleton")).thenReturn(Optional.of(state));
+    when(mailbox.fetchMessagesSinceHistoryId("100")).thenThrow(new GmailMailboxIngestionPort.ExpiredHistory());
+    var service = new GmailPushService(properties(), mailbox, oauth, watches, events, credentials,
+        ingestion, new ObjectMapper(), health, lease, settings);
+    service.process(new ObjectMapper().readTree(envelope("recovery", "fund@example.test", "101")));
+    verify(mailbox).fetchSacombankMessages();
+    verify(lease).release(any());
+    verify(health).pushSucceeded();
     assertThat(state.historyId).isEqualTo("101");
   }
 

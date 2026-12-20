@@ -26,6 +26,8 @@ public class GmailHealthController {
     Instant expiration = watch.map(value -> value.expirationAt).orElse(null);
     boolean watchHealthy = !properties.isEventEnabled() || expiration != null && expiration.isAfter(Instant.now());
     long pollIntervalMs = Math.max(60_000L, Math.min(3_600_000L, properties.getBatchPollIntervalMs()));
+    if (properties.isEventEnabled() && com.fundmanagement.api.service.GmailPushService.receiving(
+        watch.orElse(null), snapshot, Instant.now())) pollIntervalMs = 21_600_000L;
     Instant pollStaleAfter = Instant.now().minusMillis(Math.max(600_000L, pollIntervalMs * 2));
     boolean pollStale = properties.isPollingEnabled() && (snapshot.lastPollSuccessAt() == null || snapshot.lastPollSuccessAt().isBefore(pollStaleAfter));
     boolean pollFailed = snapshot.lastPollFailureAt() != null && (snapshot.lastPollSuccessAt() == null || snapshot.lastPollFailureAt().isAfter(snapshot.lastPollSuccessAt()));

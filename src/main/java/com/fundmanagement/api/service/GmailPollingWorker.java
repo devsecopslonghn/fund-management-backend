@@ -18,6 +18,21 @@ import java.util.concurrent.atomic.AtomicLong;
 @Component
 @ConditionalOnProperty(prefix = "app.gmail", name = "polling-enabled", havingValue = "true")
 public class GmailPollingWorker {
+  @Autowired(required = false) private GmailPushService push;
+
+  private boolean deferToPush() {
+    return push != null && push.healthy() && !recoveryDue();
+  }
+
+  private boolean recoveryDue() {
+    var snapshot = health.snapshot();
+    var now = java.time.Instant.now();
+    var failure = snapshot.lastPollFailureAt();
+    if (failure != null && failure.isAfter(now.minusSeconds(300))) return false;
+    var last = snapshot.lastPollSuccessAt();
+    return last == null || !last.isAfter(now.minus(java.time.Duration.ofHours(6)));
+  }
+
   private static final Logger log = LoggerFactory.getLogger(GmailPollingWorker.class);
   private final MailboxIngestionPort mailbox; private final IngestionService ingestion; private final GmailPollingLeaseService leaseService; private final PaymentDetectionWindowService detectionWindow; private final SettingsService settings; private final TaskExecutor taskExecutor; private final GmailIngestionHealthService health; private final AtomicLong lastBatchPollAt = new AtomicLong(0);
   /** Compatibility constructor for focused tests and deployments that do not use fast polling. */
@@ -27,6 +42,10 @@ public class GmailPollingWorker {
   /** Full mailbox reconciliation. The ten-second scheduler tick only checks the persisted interval; it does not call Gmail unless due. */
   @Scheduled(fixedDelayString = "${app.gmail.scheduler-tick-ms:10000}", initialDelayString = "${FUND_GMAIL_POLL_INITIAL_DELAY_MS:30000}")
   public void poll() {
+    if (push != null && push.healthy()) {
+      if (recoveryDue()) runPoll();
+      return;
+    }
     if (detectionWindow != null && safeWindowActive()) return;
     long now = System.currentTimeMillis();
     long interval = configuredBatchIntervalMs();
@@ -38,7 +57,7 @@ public class GmailPollingWorker {
   /** Five-second schedule is cheap while idle; Gmail is only queried during an active window. */
   @Scheduled(fixedDelayString = "${FUND_GMAIL_FAST_POLL_INTERVAL_MS:5000}", initialDelayString = "${FUND_GMAIL_FAST_POLL_INITIAL_DELAY_MS:5000}")
   public void fastPoll() {
-    if (detectionWindow == null || !safeWindowActive()) return;
+    if (detectionWindow == null || !safeWindowActive() || deferToPush()) return;
     runPoll();
   }
   /** Queued after a payment intent is created so a just-arrived alert is not delayed five seconds. */
@@ -61,11 +80,12 @@ public class GmailPollingWorker {
     catch (RuntimeException failure) { log.warn("Immediate Gmail poll could not be scheduled: {}", failure.getMessage()); }
   }
   private void runPoll() {
-    if (health != null) health.pollStarted();
     Optional<GmailPollingLeaseService.LeaseHandle> acquired;
     try { acquired = leaseService.tryAcquire(); } catch (RuntimeException ignored) { return; }
     if (acquired.isEmpty()) { log.debug("Gmail poll skipped because another replica owns the lease"); return; }
     try {
+      if (deferToPush()) return;
+      if (health != null) health.pollStarted();
       List<MailboxIngestionPort.MailboxMessage> messages = mailbox.fetchSacombankMessages();
       int failed = 0;
       log.info("Gmail poll fetched {} candidate bank alert(s)", messages.size());

@@ -59,6 +59,9 @@ app:
     enabled: ${FUND_GMAIL_ENABLED:false}
     polling-enabled: ${FUND_GMAIL_POLLING_ENABLED:false}
     event-enabled: ${FUND_GMAIL_EVENT_ENABLED:false}
+    push-oidc: ${FUND_GMAIL_PUSH_OIDC:false}
+    push-email: ${FUND_GMAIL_PUSH_EMAIL:}
+    push-audience: ${FUND_GMAIL_PUSH_AUDIENCE:}
     client-id: ${FUND_GMAIL_OAUTH_CLIENT_ID:}
     client-secret: ${FUND_GMAIL_OAUTH_CLIENT_SECRET:}
     redirect-uri: ${FUND_GMAIL_OAUTH_REDIRECT_URI:}

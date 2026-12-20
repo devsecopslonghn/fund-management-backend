@@ -677,3 +677,9 @@ migration or financial data rewrite is required for this dependency update.
 Super Admin can POST /api/v1/admin/gmail/rescan to run the bank search without waiting for the scheduler or modifying the push cursor. It uses the same polling lease, provider message IDs and reconciliation rules. The search covers account terms for 30 days and supplemental sender queries for 3 days, limited to 10 pages per query. MATCHED, IGNORED and REVERSED messages are skipped. The result counts reprocessed mail as well as new mail. A successful request does not certify that every transfer has been paid. Check pending items in Reconciliation. A timeout may leave processing in progress.
 
 Deploy backend before frontend. No schema change. Roll back frontend before backend. Rolling back code does not reverse ledger entries.
+
+### Authenticated Gmail push
+
+Deploy the backend before enabling events. Configure a Pub/Sub push subscription on the Gmail OAuth project with the default JSON envelope. Use a dedicated service account without project roles. Set the audience to the exact HTTPS URL ending in `/api/v1/integrations/gmail/pubsub`. Set `FUND_GMAIL_PUSH_OIDC=true`, `FUND_GMAIL_PUSH_EMAIL` to that account, `FUND_GMAIL_PUSH_AUDIENCE` to that URL, `FUND_GMAIL_PUBSUB_TOPIC_NAME` to the full topic path and enable `FUND_GMAIL_EVENT_ENABLED`. Leave polling enabled. The shared token option is for legacy subscriptions only.
+
+No schema migration is needed. Check watch expiration and successful delivery after registration. Only a successful notification for the current watch suppresses fast polling. The fallback checks every six hours. For missing alerts use the Super Admin rescan. For delivery failures check subscriber HTTP codes and watch renewal. Roll back by disabling events and OIDC together before reverting the image. Pause push delivery on Google if retiring the integration. Preserve the existing OAuth grant and transaction records.

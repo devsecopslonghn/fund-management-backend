@@ -8,6 +8,15 @@ public class GmailProperties {
   private boolean enabled;
   private boolean pollingEnabled;
   private boolean eventEnabled;
+  private boolean pushOidc;
+  private String pushEmail = "";
+  private String pushAudience = "";
+  public boolean isPushOidc() { return pushOidc; }
+  public void setPushOidc(boolean value) { pushOidc = value; }
+  public String getPushEmail() { return pushEmail; }
+  public void setPushEmail(String value) { pushEmail = value; }
+  public String getPushAudience() { return pushAudience; }
+  public void setPushAudience(String value) { pushAudience = value; }
   private String clientId = "";
   private String clientSecret = "";
   private String redirectUri = "";

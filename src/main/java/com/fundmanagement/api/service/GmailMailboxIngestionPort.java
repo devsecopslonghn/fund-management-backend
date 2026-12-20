@@ -297,6 +297,8 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
     return new ArrayList<>(new LinkedHashSet<>(ids));
   }
 
+  static class ExpiredHistory extends RuntimeException {}
+
   /** Fetches messages added after a Gmail history cursor for Pub/Sub delivery. */
   public List<MailboxMessage> fetchMessagesSinceHistoryId(String historyId) {
     if (historyId == null || historyId.isBlank()) throw new IllegalArgumentException("Gmail history cursor is required");
@@ -308,7 +310,12 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       String url = properties.getApiBaseUrl() + "/users/" + mailbox + "/history?startHistoryId=" + URLEncoder.encode(historyId, StandardCharsets.UTF_8)
           + "&historyTypes=messageAdded&maxResults=100";
       if (!pageToken.isBlank()) url += "&pageToken=" + URLEncoder.encode(pageToken, StandardCharsets.UTF_8);
-      JsonNode history = get(url, token);
+      JsonNode history;
+      try { history = get(url, token); }
+      catch (IllegalStateException error) {
+        if (String.valueOf(error.getMessage()).startsWith("Gmail API request failed: http_404:")) throw new ExpiredHistory();
+        throw error;
+      }
       for (JsonNode record : history.path("history")) {
         for (JsonNode added : record.path("messagesAdded")) {
           String id = added.path("message").path("id").asText("");
@@ -325,7 +332,28 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
     if (ids.isEmpty()) return List.of();
     Set<String> known = transactions.findByProviderMessageIdIn(ids).stream()
         .map(tx -> tx.providerMessageId).filter(java.util.Objects::nonNull).collect(Collectors.toSet());
-    return fetchNewMessages(mailbox, token, ids, known).messages();
+    // Do not download unrelated mailbox bodies on push.
+    List<String> alerts = new ArrayList<>();
+    String sender = properties.getSenderFilter();
+    if (sender == null || sender.isBlank()) throw new IllegalStateException("Missing bank sender");
+    for (String id : ids) if (!known.contains(id)) {
+      JsonNode metadata;
+      try { metadata = get(messageUrl(mailbox,id,"metadata") + "&metadataHeaders=From",token); }
+      catch (IllegalStateException error) {
+        // Deleted between the history event and the delivery.
+        if (String.valueOf(error.getMessage()).startsWith("Gmail API request failed: http_404:")) continue;
+        throw error;
+      }
+      for (var header : metadata.path("payload").path("headers")) {
+        if (!"From".equalsIgnoreCase(header.path("name").asText())) continue;
+        try {
+          var addresses = jakarta.mail.internet.InternetAddress.parse(header.path("value").asText(),true);
+          if (addresses.length == 1 && sender.trim().equalsIgnoreCase(addresses[0].getAddress())) alerts.add(id);
+        } catch (jakarta.mail.internet.AddressException ignored) { /* Ignore malformed sender */ }
+        break;
+      }
+    }
+    return fetchNewMessages(mailbox, token, alerts, known).messages();
   }
 
   private FetchResult fetchNewMessages(String mailbox, String token, Collection<String> ids, Set<String> known) {

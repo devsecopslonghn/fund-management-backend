@@ -37,6 +37,11 @@ public class GmailPubSubController {
   }
 
   private boolean authorized(String authorization, String headerToken, String queryToken) {
+    if (properties.isPushOidc()) {
+      var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+      return authentication instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken jwt
+          && jwt.isAuthenticated() && properties.getPushEmail().equals(jwt.getToken().getClaimAsString("email"));
+    }
     String expected = properties.getPubsubSharedToken();
     if (expected == null || expected.isBlank()) return false;
     String bearer = authorization != null && authorization.startsWith("Bearer ") ? authorization.substring(7).trim() : "";
