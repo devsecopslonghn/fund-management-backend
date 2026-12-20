@@ -156,6 +156,51 @@ class ReplicaSetAllocationTest {
     assertThat(paidMonths(direct)).hasSize(3);
   }
 
+  @Autowired MemberAliases aliases;
+
+  @Test void automaticAliasAllocationNeedsConfirmationAndOutstandingDues() {
+    var owner=member("PANDAAB54321");
+    due(owner,"2026-08",100000,0);
+    var bank=pendingManualBank("alias-check",100000);
+    bank.parsedContent="MoMo-PandaAB-dong quy";
+    banks.save(bank);
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(ingestionService,"tryAutoMatch",bank);
+    assertThat(banks.findById(bank.id).orElseThrow().conflictReason).isEqualTo("ALIAS_REVIEW");
+    aliases.change(owner.id,null,"pandaab","admin");
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(ingestionService,"tryAutoMatch",bank);
+    var result=banks.findById(bank.id).orElseThrow();
+    assertThat(result.matchMethod).isEqualTo("SAVED_ALIAS");
+    assertThat(result.matchedMemberId).isEqualTo(owner.id);
+    assertThat(result.matchedDuePeriodIds).hasSize(1);
+    aliases.change(owner.id,"pandaab",null,"admin");
+  }
+
+  @Test void learnsOnlyOnSuccessfulReviewAndRevokesOnReversal() {
+    var owner=member("TESTAB12345");
+    var other=member("OTHERXY12345");
+    var bank=pendingManualBank("alias-source",100000);
+    var bad=new com.fundmanagement.api.dto.ApiDtos.ReconciliationReviewRequest(false, owner.id,null,List.of("testab","otherxy"));
+    assertThatThrownBy(() -> reconciliationService.review(bank.id,bad,"admin")).isInstanceOf(IllegalArgumentException.class);
+    assertThat(aliases.list(owner.id)).isEmpty();
+    assertThat(banks.findById(bank.id).orElseThrow().reconciliationStatus).isEqualTo("NEEDS_REVIEW");
+    var request=new com.fundmanagement.api.dto.ApiDtos.ReconciliationReviewRequest(false,owner.id,null,List.of("TESTAB","luckybee"));
+    reconciliationService.review(bank.id,request,"admin");
+    reconciliationService.review(bank.id,request,"admin");
+    assertThat(aliases.list(owner.id)).containsExactly("luckybee","testab");
+    assertThatThrownBy(() -> aliases.change(other.id,null,"LuckyBee","admin")).isInstanceOf(IllegalArgumentException.class);
+    bank.parsedContent="MoMo-testab-dong quy";
+    assertThat(aliases.detect(bank,List.of(),null,0.85).eligible()).isTrue();
+    assertThat(aliases.detect(bank,List.of(),other.id,0.85).eligible()).isFalse();
+    bank.parsedContent="testab99999 dong quy";
+    assertThat(aliases.detect(bank,List.of(),null,0.85).candidates()).isEmpty();
+    bank.parsedContent="testab dong ho otherxy quy";
+    assertThat(aliases.detect(bank,List.of(),null,0.85).candidates()).hasSize(2);
+    aliases.change(owner.id,"luckybee","nickname","admin");
+    reconciliationService.reverse(bank.id,new com.fundmanagement.api.dto.ApiDtos.PaymentReversalRequest("synthetic reversal"),"admin");
+    assertThat(aliases.list(owner.id)).containsExactly("nickname");
+    aliases.change(owner.id,"nickname",null,"admin");
+  }
+
   @Test void manualBankReviewCreatesMissingJulyAndAugustBeforeAllocatingFourHundredThousand() throws Exception {
     MemberDocument target = member("MANUALFOUR");
     target.baselineMonth = target.contributionStartMonth = "2026-07";

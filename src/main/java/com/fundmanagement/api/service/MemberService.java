@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class MemberService {
+  @org.springframework.beans.factory.annotation.Autowired private MemberAliases aliases;
   private final MemberRepository members;
   private final AuditService audit;
   private ObjectProvider<PaymentService> paymentServices;
@@ -51,6 +52,7 @@ public class MemberService {
     validateMonth(request.joinMonth());
     MemberDocument member = new MemberDocument();
     apply(member, request);
+    if (aliases != null) aliases.checkCode(member);
     member.createdAt = Instant.now();
     member.updatedAt = member.createdAt;
     members.save(member);
@@ -65,6 +67,7 @@ public class MemberService {
         "status", member.status.name(),
         "contributionRates", rateSummary(member));
     apply(member, request);
+    if (aliases != null) aliases.checkCode(member);
     member.updatedAt = Instant.now();
     persistExisting(member);
     PaymentService paymentService = paymentServices == null ? null : paymentServices.getIfAvailable();

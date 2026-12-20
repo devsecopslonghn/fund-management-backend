@@ -108,7 +108,9 @@ public final class ApiDtos {
   public record ManualBankTransactionRequest(@NotNull Instant occurredAt, @Min(1) long amount,
       @NotBlank @Pattern(regexp = "IN|OUT") String direction, @Size(max = 32) String accountNumber,
       @NotBlank @Size(max = 500) String parsedContent, @Min(0) Long availableBalance) {}
-  public record ReconciliationReviewRequest(@NotNull Boolean ignore, String memberId, @Size(max = 500) String note) {}
+  public record ReconciliationReviewRequest(@NotNull Boolean ignore, String memberId, @Size(max = 500) String note, @Size(max = 5) List<@jakarta.validation.constraints.NotBlank String> aliases) {
+    public ReconciliationReviewRequest(Boolean ignore,String memberId,String note) { this(ignore,memberId,note,List.of()); }
+  }
   public record ReconciliationRestoreRequest(@NotBlank @Size(max = 500) String reason) {}
   public record PaymentReversalRequest(@NotBlank @Size(max = 500) String reason) {}
   public record IngestionStatusResponse(boolean enabled, boolean gmailEnabled, boolean smtpEnabled, String senderFilter, String mode) {}

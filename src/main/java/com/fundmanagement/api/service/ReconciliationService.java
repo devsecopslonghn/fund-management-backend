@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class ReconciliationService {
+  @org.springframework.beans.factory.annotation.Autowired private MemberAliases aliases;
   private final BankTransactionRepository transactions; private final IngestionService ingestion; private final PaymentService payments; private final AuditService audit; private final MemberService members; private final NotificationService notifications;
   public ReconciliationService(BankTransactionRepository transactions, IngestionService ingestion, PaymentService payments, AuditService audit, MemberService members, NotificationService notifications) { this.transactions = transactions; this.ingestion = ingestion; this.payments = payments; this.audit = audit; this.members = members; this.notifications = notifications; }
   private FinancialTransactions financialTransactions;
@@ -44,6 +45,9 @@ public class ReconciliationService {
     if (!"NEEDS_REVIEW".equals(tx.reconciliationStatus)) throw new IllegalStateException("Only a transaction awaiting review can be matched or ignored");
     if (Boolean.TRUE.equals(request.ignore())) { tx.reconciliationStatus = "IGNORED"; tx.reviewedBy = actor; tx.reviewedAt = Instant.now(); transactions.save(tx); audit.record(actor, "BANK_TRANSACTION_IGNORED", "bank_transaction", id, Map.of("status", "NEEDS_REVIEW"), Map.of("status", "IGNORED")); return new ReviewOutcome(ingestion.response(tx), null, null); }
     if (!"IN".equals(tx.direction) || request.memberId() == null || request.memberId().isBlank()) throw new IllegalArgumentException("An incoming transaction and member are required");
+    if (request.aliases()!=null) {
+      for (String alias : request.aliases()) aliases.remember(request.memberId(),alias,id,actor);
+    }
     String key = "bank:" + tx.providerMessageId;
     var payment = payments.record(new ApiDtos.ManualPaymentRequest(request.memberId(), tx.amount, tx.occurredAt, key, request.note()), actor);
     tx.reconciliationStatus = "MATCHED"; tx.matchedMemberId = request.memberId(); tx.reviewedBy = actor; tx.reviewedAt = Instant.now(); tx.matchedDuePeriodIds = payment.allocations().stream().map(ApiDtos.AllocationResponse::duePeriodId).toList();
@@ -65,6 +69,10 @@ public class ReconciliationService {
     return ingestion.response(tx);
   }
   public ApiDtos.BankTransactionResponse reverse(String id, ApiDtos.PaymentReversalRequest request, String actor) {
+    return financialTransactions == null ? reverseInternal(id,request,actor)
+        : financialTransactions.run(() -> reverseInternal(id,request,actor));
+  }
+  private ApiDtos.BankTransactionResponse reverseInternal(String id, ApiDtos.PaymentReversalRequest request, String actor) {
     BankTransactionDocument tx = transactions.findById(id).orElseThrow(() -> new IllegalArgumentException("Bank transaction not found"));
     if (!"MATCHED".equals(tx.reconciliationStatus)) throw new IllegalStateException("Only a matched bank transaction can be reversed");
     String providerKey = tx.providerMessageId;
@@ -73,6 +81,7 @@ public class ReconciliationService {
     } catch (IllegalArgumentException missingGmailKey) {
       payments.reverseByIdempotencyKey("bank:" + providerKey, actor, request.reason());
     }
+    if (aliases != null) aliases.reverse(id,actor);
     String previousStatus = tx.reconciliationStatus;
     tx.reconciliationStatus = "REVERSED"; tx.reviewedBy = actor; tx.reviewedAt = Instant.now(); transactions.save(tx);
     audit.record(actor, "BANK_TRANSACTION_REVERSED", "bank_transaction", id, Map.of("status", previousStatus, "memberId", tx.matchedMemberId, "amount", tx.amount), Map.of("status", "REVERSED", "memberId", tx.matchedMemberId, "amount", tx.amount, "reason", request.reason()));

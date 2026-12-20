@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class IngestionService {
+  @org.springframework.beans.factory.annotation.Autowired private MemberAliases aliases;
   private static final Logger log = LoggerFactory.getLogger(IngestionService.class);
   private final BankTransactionRepository transactions; private final SacombankMessageParser parser; private final SettingsService settings; private final PaymentIntentRepository intents; private final PaymentService payments; private final AuditService audit; private final GmailProperties gmail; private final MongoTemplate mongo; private final PaymentReferenceRepository references; private final MemberRepository members;
   public IngestionService(BankTransactionRepository transactions, SacombankMessageParser parser, SettingsService settings) { this(transactions, parser, settings, null, null, null, null, null, null, null); }
@@ -138,6 +139,7 @@ public class IngestionService {
       PaymentIntentDocument intent = matches.size() == 1 ? matches.getFirst() : null;
       boolean ambiguousIntent = matches.size() > 1;
       List<MemberDocument> directCandidates = intent == null && !ambiguousIntent ? memberCandidates(claimed.parsedContent) : List.of();
+      boolean usedAlias = false;
       Integer annualYear = null;
       if (intent == null && !ambiguousIntent && references != null) {
         // Payment references are opaque 10-character tokens. Extracting tokens
@@ -160,6 +162,24 @@ public class IngestionService {
           }
         }
       }
+      if (aliases != null && !ambiguousIntent) {
+        var decision = aliases.detect(claimed, directCandidates, intent == null ? null : intent.memberId,
+            settings.get().autoReconciliationThreshold());
+        var candidates = decision.candidates();
+        if (candidates.size()>1 || (candidates.size()==1 && intent==null && directCandidates.isEmpty() && !decision.eligible())) {
+          claimed.matchCandidates = candidates;
+          claimed.conflictReason = candidates.size()>1 ? "ALIAS_CONFLICT" : "ALIAS_REVIEW";
+          claimed.reconciliationStatus = "NEEDS_REVIEW";
+          transactions.save(claimed);
+          return;
+        }
+        if (intent==null && directCandidates.isEmpty() && decision.eligible()) {
+          intent = new PaymentIntentDocument();
+          intent.memberId = candidates.getFirst().memberId;
+          claimed.matchCandidates = candidates;
+          usedAlias = true;
+        }
+      }
       if (intent == null && !ambiguousIntent) {
         if (directCandidates.size() == 1) {
           intent = new PaymentIntentDocument(); intent.memberId = directCandidates.getFirst().id;
@@ -179,8 +199,8 @@ public class IngestionService {
           ? (matches.size() == 1 ? payments.recordForIntent(intent, claimed.amount, claimed.occurredAt, key, "system:gmail-auto")
               : payments.recordAutomatic(intent.memberId, claimed.amount, claimed.occurredAt, key, java.time.YearMonth.from(claimed.occurredAt.atZone(java.time.ZoneOffset.UTC)).getYear(), "system:gmail-auto"))
           : payments.recordAutomatic(intent.memberId, claimed.amount, claimed.occurredAt, key, annualYear, "system:gmail-auto");
-      claimed.matchMethod = matches.size() == 1 ? "PAYMENT_INTENT" : annualYear != null ? "LEGACY_REFERENCE" : "MEMBER_IDENTIFIER";
-      claimed.conflictReason = null; claimed.matchCandidates = new ArrayList<>(); claimed.reconciliationStatus = "MATCHED"; claimed.matchedMemberId = intent.memberId; claimed.matchedDuePeriodIds = payment.allocations().stream().map(ApiDtos.AllocationResponse::duePeriodId).toList(); claimed.reviewedBy = "system:gmail-auto"; claimed.reviewedAt = Instant.now(); transactions.save(claimed);
+      claimed.matchMethod = usedAlias ? "SAVED_ALIAS" : matches.size() == 1 ? "PAYMENT_INTENT" : annualYear != null ? "LEGACY_REFERENCE" : "MEMBER_IDENTIFIER";
+      claimed.conflictReason = null; if (!usedAlias) claimed.matchCandidates = new ArrayList<>(); claimed.reconciliationStatus = "MATCHED"; claimed.matchedMemberId = intent.memberId; claimed.matchedDuePeriodIds = payment.allocations().stream().map(ApiDtos.AllocationResponse::duePeriodId).toList(); claimed.reviewedBy = "system:gmail-auto"; claimed.reviewedAt = Instant.now(); transactions.save(claimed);
       if (audit != null) audit.record("system:gmail-auto", "BANK_TRANSACTION_AUTO_MATCHED", "bank_transaction", claimed.id, java.util.Map.of("status", "NEEDS_REVIEW"), java.util.Map.of("status", "MATCHED", "amount", claimed.amount));
   }
   private boolean exactIntentMatch(PaymentIntentDocument intent, BankTransactionDocument tx) {
