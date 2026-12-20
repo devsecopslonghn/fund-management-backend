@@ -72,6 +72,73 @@ class ReplicaSetAllocationTest {
     dues.deleteAll(); payments.deleteAll(); banks.deleteAll(); intents.deleteAll(); audits.deleteAll(); members.deleteAll();
   }
 
+  @Autowired GmailWatchStateRepository gmailWatches;
+  @Autowired GmailPushEventRepository gmailEvents;
+  @Autowired GmailIngestionHealthService gmailHealth;
+
+  @Test void twoGmailWorkersSerializeDeliveryAndAcknowledgeReplay() throws Exception {
+    var cfg = new com.fundmanagement.api.config.GmailProperties();
+    cfg.setMonitoredMailbox("fund@example.test");
+    var mailbox = org.mockito.Mockito.mock(GmailMailboxIngestionPort.class);
+    var settings = org.mockito.Mockito.mock(SettingsService.class);
+    org.mockito.Mockito.when(settings.ingestionStatus()).thenReturn(
+        new com.fundmanagement.api.dto.ApiDtos.IngestionStatusResponse(true,true,false,"","gmail"));
+    var creds = org.mockito.Mockito.mock(GmailCredentialRepository.class);
+    var state = new GmailWatchStateDocument();
+    state.id = "singleton";
+    state.historyId = "100";
+    gmailWatches.save(state);
+    var started = new CountDownLatch(1);
+    var resume = new CountDownLatch(1);
+    org.mockito.Mockito.when(mailbox.fetchMessagesSinceHistoryId("100")).thenAnswer(invocation -> {
+      started.countDown();
+      if (!resume.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+      return List.of();
+    });
+    var a = new GmailPushService(cfg, mailbox, null, gmailWatches, gmailEvents, creds, null, mapper,
+        gmailHealth, new GmailPollingLeaseService(mongo,cfg,"a"), settings);
+    var b = new GmailPushService(cfg, mailbox, null, gmailWatches, gmailEvents, creds, null, mapper,
+        gmailHealth, new GmailPollingLeaseService(mongo,cfg,"b"), settings);
+    var data = mapper.writeValueAsBytes(Map.of("historyId","102","emailAddress","fund@example.test"));
+    var envelope = mapper.valueToTree(Map.of("message",Map.of("messageId","concurrent","data",Base64.getEncoder().encodeToString(data))));
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      var first = executor.submit(() -> a.process(envelope));
+      try {
+        assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThatThrownBy(() -> b.process(envelope)).hasMessage("Gmail worker busy");
+      } finally { resume.countDown(); }
+      first.get(10, TimeUnit.SECONDS);
+      b.process(envelope);
+      org.mockito.Mockito.verify(mailbox).fetchMessagesSinceHistoryId("100");
+      assertThat(gmailWatches.findById("singleton").orElseThrow().historyId).isEqualTo("102");
+      assertThat(gmailEvents.findById("concurrent").orElseThrow().status).isEqualTo("COMPLETED");
+    }
+  }
+
+  @Test void gmailLeaseFencesExpiredReplicaAndRollsBackIncompleteCheckpoint() {
+    var config = new com.fundmanagement.api.config.GmailProperties();
+    var a = new GmailPollingLeaseService(mongo, config, "a");
+    var b = new GmailPollingLeaseService(mongo, config, "b");
+    var old = a.tryAcquire().orElseThrow();
+    assertThat(b.tryAcquire()).isEmpty();
+    a.renew(old);
+    mongo.getCollection("job_leases").updateOne(new Document("_id", "gmail-polling"),
+        new Document("$set", new Document("expiresAt", new Date(0))));
+    var current = b.tryAcquire().orElseThrow();
+    assertThat(a.release(old)).isFalse();
+    var state = new GmailWatchStateDocument();
+    state.id = "test-watch"; state.historyId = "103";
+    b.commit(current, () -> mongo.save(state));
+    state.historyId = "101";
+    assertThatThrownBy(() -> a.commit(old, () -> mongo.save(state))).hasMessage("Gmail lease lost");
+    assertThatThrownBy(() -> b.commit(current, () -> {
+      mongo.save(state);
+      throw new IllegalStateException("rollback");
+    })).hasMessage("rollback");
+    assertThat(mongo.findById(state.id, GmailWatchStateDocument.class).historyId).isEqualTo("103");
+    assertThat(b.release(current)).isTrue();
+  }
+
   @Test void directTransferAndWebsiteLookupProduceTheSameThreePaidMonths() {
     MemberDocument direct = member("DIRECT");
     due(direct, "2026-09", 100_000, 0); due(direct, "2026-10", 100_000, 0);

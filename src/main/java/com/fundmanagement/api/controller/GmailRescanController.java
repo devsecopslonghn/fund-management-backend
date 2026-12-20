@@ -43,6 +43,7 @@ public class GmailRescanController {
       var scan = mailbox.scanBankAlerts();
       int matched = 0, pending = 0, failed = 0;
       for (var message : scan.messages()) {
+        leases.renew(handle.get());
         try {
           var tx = ingestion.ingest(new BankTransactionIngestionRequest(
               message.providerMessageId(), message.rawPayload()));

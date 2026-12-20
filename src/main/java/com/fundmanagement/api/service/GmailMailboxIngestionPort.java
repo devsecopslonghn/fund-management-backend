@@ -241,7 +241,20 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
     return scanBankAlerts().messages();
   }
 
-  public FetchResult scanBankAlerts() {
+  public FetchResult scanBankAlerts() { return scanBankAlerts(false); }
+
+  // Snapshot before listing. Later changes will still follow this cursor.
+  public String currentHistoryId() {
+    String mailbox = URLEncoder.encode(properties.getMonitoredMailbox(), StandardCharsets.UTF_8);
+    String id = get(properties.getApiBaseUrl() + "/users/" + mailbox + "/profile", oauth.accessToken())
+        .path("historyId").asText("");
+    if (!id.matches("[0-9]{1,20}")) throw new IllegalStateException("Invalid Gmail profile historyId");
+    return id;
+  }
+
+  public List<MailboxMessage> recoverHistory() { return scanBankAlerts(true).messages(); }
+
+  private FetchResult scanBankAlerts(boolean recovery) {
     String token = oauth.accessToken(); String mailbox = URLEncoder.encode(properties.getMonitoredMailbox(), StandardCharsets.UTF_8);
     String expectedAccount = settings.get().accountNumber() == null ? "" : settings.get().accountNumber().replaceAll("\\D", "");
     if (expectedAccount.isBlank()) throw new IllegalStateException("Missing receiving account");
@@ -258,7 +271,9 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       // index account text in forwarded HTML/MIME; the bounded sender query
       // still avoids the previous full-mailbox scan and local validation stays
       // fail-closed.
-      candidateIds.addAll(listMessageIds(mailbox, token, senderSearchQuery(senderFilter)));
+      String senderQuery = senderSearchQuery(senderFilter);
+      if (recovery) senderQuery = senderQuery.replace("newer_than:3d ", "newer_than:30d ");
+      candidateIds.addAll(listMessageIds(mailbox, token, senderQuery));
     }
     candidateIds = new ArrayList<>(new LinkedHashSet<>(candidateIds));
     if (candidateIds.isEmpty()) return new FetchResult(List.of(), 0, 0);
@@ -292,9 +307,12 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       }
       pageToken = list.path("nextPageToken").asText("");
     } while (!pageToken.isBlank() && pages < MAX_MESSAGE_LIST_PAGES);
-    if (!pageToken.isBlank()) log.warn("Gmail message listing stopped at page limit queryType={} pages={}",
-        query.contains("newer_than:") ? "recent" : "bank", pages);
+    if (!pageToken.isBlank()) throw new IllegalStateException("Gmail scan incomplete at page limit");
     return new ArrayList<>(new LinkedHashSet<>(ids));
+  }
+
+  private static class NotFound extends IllegalStateException {
+    NotFound() { super("Gmail API request failed: http_404:not_found"); }
   }
 
   static class ExpiredHistory extends RuntimeException {}
@@ -313,7 +331,7 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       JsonNode history;
       try { history = get(url, token); }
       catch (IllegalStateException error) {
-        if (String.valueOf(error.getMessage()).startsWith("Gmail API request failed: http_404:")) throw new ExpiredHistory();
+        if (error instanceof NotFound) throw new ExpiredHistory();
         throw error;
       }
       for (JsonNode record : history.path("history")) {
@@ -341,7 +359,7 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       try { metadata = get(messageUrl(mailbox,id,"metadata") + "&metadataHeaders=From",token); }
       catch (IllegalStateException error) {
         // Deleted between the history event and the delivery.
-        if (String.valueOf(error.getMessage()).startsWith("Gmail API request failed: http_404:")) continue;
+        if (error instanceof NotFound) continue;
         throw error;
       }
       for (var header : metadata.path("payload").path("headers")) {
@@ -437,6 +455,6 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
   private String rawMessage(String mailbox, String id, String token) {
     return new String(rawMessageBytes(mailbox, id, token), StandardCharsets.UTF_8);
   }
-  private JsonNode get(String url, String token) { try { HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + token).header("Accept", "application/json").GET().build(); HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString()); JsonNode body = mapper.readTree(response.body()); if (response.statusCode() / 100 != 2) throw new IllegalStateException("Gmail API request failed: http_" + response.statusCode() + ":" + providerError(body)); return body; } catch (java.net.http.HttpTimeoutException ex) { throw new IllegalStateException("Gmail API request failed: timeout", ex); } catch (java.io.IOException ex) { throw new IllegalStateException("Gmail API request failed: transport", ex); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); throw new IllegalStateException("Gmail API request interrupted", ex); } }
+  private JsonNode get(String url, String token) { try { HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + token).header("Accept", "application/json").GET().build(); HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString()); if (response.statusCode() == 404) throw new NotFound(); JsonNode body = mapper.readTree(response.body()); if (response.statusCode() / 100 != 2) throw new IllegalStateException("Gmail API request failed: http_" + response.statusCode() + ":" + providerError(body)); return body; } catch (java.net.http.HttpTimeoutException ex) { throw new IllegalStateException("Gmail API request failed: timeout", ex); } catch (java.io.IOException ex) { throw new IllegalStateException("Gmail API request failed: transport", ex); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); throw new IllegalStateException("Gmail API request interrupted", ex); } }
   private String providerError(JsonNode body) { if (body == null) return "unknown"; String reason = body.path("error").path("errors").path(0).path("reason").asText(""); if (!reason.isBlank()) return reason; String status = body.path("error").path("status").asText(""); return status.isBlank() ? "unknown" : status.toLowerCase(java.util.Locale.ROOT); }
 }

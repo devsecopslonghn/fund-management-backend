@@ -34,6 +34,8 @@ class GmailPushServiceTest {
   @Mock GmailIngestionHealthService health;
 
   @org.junit.jupiter.api.BeforeEach void enable() {
+    doAnswer(call -> { call.getArgument(1, Runnable.class).run(); return null; })
+        .when(lease).commit(any(), any());
     when(lease.tryAcquire()).thenReturn(Optional.of(new GmailPollingLeaseService.LeaseHandle("owner","test")));
     when(settings.ingestionStatus()).thenReturn(
         new com.fundmanagement.api.dto.ApiDtos.IngestionStatusResponse(true,true,false,"","gmail"));
@@ -79,14 +81,33 @@ class GmailPushServiceTest {
     var state = new GmailWatchStateDocument();
     state.historyId = "100";
     when(watches.findById("singleton")).thenReturn(Optional.of(state));
+    when(mailbox.currentHistoryId()).thenReturn("105");
     when(mailbox.fetchMessagesSinceHistoryId("100")).thenThrow(new GmailMailboxIngestionPort.ExpiredHistory());
     var service = new GmailPushService(properties(), mailbox, oauth, watches, events, credentials,
         ingestion, new ObjectMapper(), health, lease, settings);
     service.process(new ObjectMapper().readTree(envelope("recovery", "fund@example.test", "101")));
-    verify(mailbox).fetchSacombankMessages();
+    verify(mailbox).recoverHistory();
     verify(lease).release(any());
     verify(health).pushSucceeded();
-    assertThat(state.historyId).isEqualTo("101");
+    assertThat(state.historyId).isEqualTo("105");
+  }
+
+  @Test void failedRecoveryKeepsCursorAndRetries() throws Exception {
+    var state = new GmailWatchStateDocument();
+    state.historyId = "100";
+    when(watches.findById("singleton")).thenReturn(Optional.of(state));
+    when(mailbox.fetchMessagesSinceHistoryId("100")).thenThrow(new GmailMailboxIngestionPort.ExpiredHistory());
+    when(mailbox.currentHistoryId()).thenReturn("105");
+    when(mailbox.recoverHistory()).thenThrow(new IllegalStateException("incomplete")).thenReturn(java.util.List.of());
+    var service = new GmailPushService(properties(), mailbox, oauth, watches, events, credentials,
+        ingestion, new ObjectMapper(), health, lease, settings);
+    var notification = new ObjectMapper().readTree(envelope("retry", "fund@example.test", "101"));
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.process(notification)).hasMessage("incomplete");
+    assertThat(state.historyId).isEqualTo("100");
+    verify(watches, never()).save(any());
+    service.process(notification);
+    assertThat(state.historyId).isEqualTo("105");
+    verify(lease, times(2)).release(any());
   }
 
   private GmailPushEventDocument completed(String id) { GmailPushEventDocument event = new GmailPushEventDocument(); event.id = id; event.status = "COMPLETED"; return event; }

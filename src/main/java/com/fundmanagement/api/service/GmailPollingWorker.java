@@ -90,6 +90,7 @@ public class GmailPollingWorker {
       int failed = 0;
       log.info("Gmail poll fetched {} candidate bank alert(s)", messages.size());
       for (MailboxIngestionPort.MailboxMessage message : messages) {
+        leaseService.renew(acquired.get());
         try { ingestion.ingest(new com.fundmanagement.api.dto.ApiDtos.BankTransactionIngestionRequest(message.providerMessageId(), message.rawPayload())); }
         catch (RuntimeException failure) {
           failed++;

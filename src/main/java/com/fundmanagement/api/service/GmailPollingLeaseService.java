@@ -30,6 +30,28 @@ public class GmailPollingLeaseService {
     try { GmailPollingLeaseDocument result = mongo.findAndModify(query, update, FindAndModifyOptions.options().upsert(true).returnNew(true), GmailPollingLeaseDocument.class); if (result != null && owner.equals(result.owner) && token.equals(result.leaseToken)) return Optional.of(new LeaseHandle(owner, token)); return Optional.empty(); } catch (DuplicateKeyException race) { return Optional.empty(); }
   }
 
+  /** The token changes on every acquisition, including reacquisition by this pod. */
+  public void renew(LeaseHandle handle) {
+    Instant now = Instant.now();
+    Query owned = Query.query(Criteria.where("_id").is(LEASE_ID)
+        .and("owner").is(handle.owner()).and("leaseToken").is(handle.token())
+        .and("expiresAt").gt(now));
+    Update update = new Update().set("expiresAt", now.plusSeconds(Math.max(60, properties.getLeaseDurationSeconds())))
+        .inc("heartbeat", 1);
+    if (mongo.updateFirst(owned, update, GmailPollingLeaseDocument.class).getMatchedCount() != 1) {
+      throw new IllegalStateException("Gmail lease lost");
+    }
+  }
+
+  /** Write the lease in the same transaction as the checkpoint to fence stale workers. */
+  public void commit(LeaseHandle handle, Runnable writes) {
+    new FinancialTransactions(mongo.getMongoDatabaseFactory()).run(() -> {
+      renew(handle);
+      writes.run();
+      return null;
+    });
+  }
+
   public boolean release(LeaseHandle handle) {
     if (handle == null) return false;
     Instant now = Instant.now(); Query query = Query.query(new Criteria().andOperator(Criteria.where("_id").is(LEASE_ID), Criteria.where("owner").is(handle.owner()), Criteria.where("leaseToken").is(handle.token()))); Update update = new Update().set("expiresAt", now).set("releasedAt", now); return mongo.findAndModify(query, update, FindAndModifyOptions.options().returnNew(true), GmailPollingLeaseDocument.class) != null;

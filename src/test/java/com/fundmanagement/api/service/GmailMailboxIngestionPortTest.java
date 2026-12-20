@@ -33,6 +33,46 @@ class GmailMailboxIngestionPortTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test void onlyHistoryNotFoundStartsRecoveryEvenWithoutJson() throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
+    server.createContext("/users/", exchange -> {
+      int code = exchange.getRequestURI().getQuery().contains("startHistoryId=100") ? 404 : 503;
+      exchange.sendResponseHeaders(code, -1);
+      exchange.close();
+    });
+    server.start();
+    try {
+      var properties = new GmailProperties();
+      properties.setApiBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+      var oauth = mock(GmailOAuthService.class);
+      when(oauth.accessToken()).thenReturn("test");
+      var port = new GmailMailboxIngestionPort(properties, oauth, new ObjectMapper(),
+          mock(SettingsService.class), mock(BankTransactionRepository.class), new BasicSacombankMessageParser());
+      assertThatThrownBy(() -> port.fetchMessagesSinceHistoryId("100"))
+          .isInstanceOf(GmailMailboxIngestionPort.ExpiredHistory.class);
+      assertThatThrownBy(() -> port.fetchMessagesSinceHistoryId("200"))
+          .isInstanceOf(IllegalStateException.class).hasMessageContaining("503");
+    } finally { server.stop(0); }
+  }
+
+  @Test void truncatedRecoveryCannotAdvanceTheCheckpoint() throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
+    server.createContext("/users/", exchange -> respond(exchange, "{\"nextPageToken\":\"more\"}"));
+    server.start();
+    try {
+      var properties = new GmailProperties();
+      properties.setApiBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+      var oauth = mock(GmailOAuthService.class);
+      when(oauth.accessToken()).thenReturn("test");
+      var settings = mock(SettingsService.class);
+      when(settings.get()).thenReturn(new ApiDtos.SettingsResponse(100_000,0.85,"Bank","0000",
+          "000123456","Fund",false,false,true,true,"bank@example.test",false,"",587,""));
+      var port = new GmailMailboxIngestionPort(properties, oauth, new ObjectMapper(),
+          settings, mock(BankTransactionRepository.class), new BasicSacombankMessageParser());
+      assertThatThrownBy(port::recoverHistory).hasMessageContaining("incomplete");
+    } finally { server.stop(0); }
+  }
+
   @Test void onlyFetchesMessagesReturnedByAccountSearch() throws Exception {
     HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
     String incoming = "MIME-Version: 1.0\r\n"

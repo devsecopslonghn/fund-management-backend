@@ -28,7 +28,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperties;
-import org.springframework.dao.DuplicateKeyException;
+
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.context.event.EventListener;
@@ -90,11 +90,11 @@ public class GmailPushService {
       if (onlyIfDue && current != null && current.expirationAt != null &&
           current.expirationAt.isAfter(Instant.now().plus(Duration.ofHours(Math.max(1,properties.getWatchRenewalHours()))))
           && properties.getPubsubTopicName().equals(current.topicName)) return current;
-      return register();
+      return register(lock);
     } finally { lease.release(lock); }
   }
 
-  private GmailWatchStateDocument register() {
+  private GmailWatchStateDocument register(GmailPollingLeaseService.LeaseHandle lock) {
     if (properties.getPubsubTopicName() == null || properties.getPubsubTopicName().isBlank()) {
       throw new IllegalStateException("Gmail Pub/Sub topic is not configured");
     }
@@ -116,7 +116,7 @@ public class GmailPushService {
           !properties.getPubsubTopicName().equals(state.topicName)) state.historyId = historyId;
       state.id = WATCH_ID; state.mailbox = mailboxName; state.topicName = properties.getPubsubTopicName();
       state.expirationAt = expiration(result.path("expiration").asText(""));
-      state.registeredAt = Instant.now(); watches.save(state);
+      state.registeredAt = Instant.now(); lease.commit(lock, () -> watches.save(state));
       log.info("Gmail Pub/Sub watch registered; expiration={}", state.expirationAt);
       return state;
     } catch (IOException ex) {
@@ -150,10 +150,10 @@ public class GmailPushService {
     var config = settings.ingestionStatus();
     if (!config.enabled() || !config.gmailEnabled()) throw new IllegalStateException("Gmail disabled");
     var lock = lease.tryAcquire().orElseThrow(() -> new IllegalStateException("Gmail worker busy"));
-    try { processLocked(envelope); } finally { lease.release(lock); }
+    try { processLocked(envelope, lock); } finally { lease.release(lock); }
   }
 
-  private void processLocked(JsonNode envelope) {
+  private void processLocked(JsonNode envelope, GmailPollingLeaseService.LeaseHandle lock) {
     health.pushReceived();
     JsonNode message = envelope == null ? null : envelope.path("message");
     String messageId = message == null ? "" : message.path("messageId").asText("");
@@ -162,22 +162,27 @@ public class GmailPushService {
     JsonNode notification = decode(encodedData);
     String historyId = notification.path("historyId").asText("");
     String emailAddress = notification.path("emailAddress").asText("");
-    if (historyId.isBlank() || emailAddress.isBlank()) throw new IllegalArgumentException("Gmail notification is invalid");
+    if (!historyId.matches("[0-9]{1,20}") || emailAddress.isBlank()) throw new IllegalArgumentException("Gmail notification is invalid");
     verifyMailbox(emailAddress);
     GmailPushEventDocument previous = events.findById(messageId).orElse(null);
     if (previous != null && "COMPLETED".equals(previous.status)) return;
     GmailPushEventDocument event = previous == null ? new GmailPushEventDocument() : previous;
     event.id = messageId; event.historyId = historyId; event.status = "PROCESSING"; event.receivedAt = Instant.now(); event.failureReason = null;
-    try { events.save(event); } catch (DuplicateKeyException duplicate) { /* Another replica will perform the same idempotent ingestion. */ }
+    lease.commit(lock, () -> events.save(event));
     try {
       GmailWatchStateDocument state = watches.findById(WATCH_ID).orElseThrow(() -> new IllegalStateException("Gmail watch cursor is not initialized"));
+      String next = historyId;
       if (compare(historyId, state.historyId) > 0) {
         List<MailboxIngestionPort.MailboxMessage> messages;
         try { messages = mailbox.fetchMessagesSinceHistoryId(state.historyId); }
         catch (GmailMailboxIngestionPort.ExpiredHistory expired) {
-          messages = mailbox.fetchSacombankMessages();
+          log.warn("Gmail history expired, starting bounded bank alert recovery");
+          next = mailbox.currentHistoryId();
+          if (compare(next, historyId) < 0) throw new IllegalStateException("Gmail profile behind notification");
+          messages = mailbox.recoverHistory();
         }
         for (MailboxIngestionPort.MailboxMessage candidate : messages) {
+          lease.renew(lock);
           try {
             ingestion.ingest(new com.fundmanagement.api.dto.ApiDtos.BankTransactionIngestionRequest(candidate.providerMessageId(), candidate.rawPayload()));
           } catch (IllegalArgumentException failure) {
@@ -187,14 +192,23 @@ public class GmailPushService {
             if (!"Bank message was not for the configured receiving account".equals(failure.getMessage())) throw failure;
           }
         }
-        if (compare(historyId, state.historyId) > 0) state.historyId = historyId;
+        state.historyId = next;
       }
-      state.lastNotificationAt = Instant.now(); watches.save(state);
-      event.status = "COMPLETED"; event.completedAt = Instant.now(); events.save(event);
-      health.pushSucceeded();
+      state.lastNotificationAt = Instant.now();
+      event.status = "COMPLETED"; event.completedAt = Instant.now();
+      lease.commit(lock, () -> {
+        watches.save(state);
+        events.save(event);
+        health.pushSucceeded();
+      });
     } catch (RuntimeException failure) {
-      health.pushFailed(failure);
-      event.status = "FAILED"; event.failureReason = safeMessage(failure); events.save(event); throw failure;
+      lease.commit(lock, () -> {
+        if (events.findById(messageId).filter(e -> "COMPLETED".equals(e.status)).isPresent()) return;
+        health.pushFailed(failure);
+        event.status = "FAILED"; event.failureReason = safeMessage(failure);
+        events.save(event);
+      });
+      throw failure;
     }
   }
 

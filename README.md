@@ -600,23 +600,23 @@ Operational checks that remain intentionally gated:
 7. Only an authenticated Admin can create, edit or deactivate members, and every such change is audit-logged.
 8. The system deploys successfully via the CI/CD pipeline to the Kubernetes/VPS environment, with working DB backups and a restore runbook tested at least once.
 
-## Gmail Pub/Sub event path (optional, polling fallback retained)
+## Gmail Pub/Sub recovery
 
-Set `FUND_GMAIL_EVENT_ENABLED=true`, `FUND_GMAIL_PUBSUB_TOPIC_NAME` to the full
-Google topic name, and inject `FUND_GMAIL_PUBSUB_SHARED_TOKEN` from a Secret.
-After Gmail OAuth is connected, a Super Admin calls
-`POST /api/v1/admin/gmail/pubsub/watch` once. The service stores Gmail's
-`historyId`, renews the watch before expiry, and accepts Pub/Sub pushes at
-`POST /api/v1/integrations/gmail/pubsub?token=<same-secret>`.
+See [Authenticated Gmail push](#authenticated-gmail-push) for setup. Registration is automatic.
+The Google push identity is scoped to the subscription POST endpoint. On delivery the worker
+reads only additions since the last successful history cursor. A History API 404 triggers
+a profile checkpoint followed by a 30-day bank scan. Other HTTP failures are retried.
+The cursor is saved only after processing succeeds. Each query is bounded to 10 pages
+of 100 IDs. If that limit is exceeded, the worker fails the scan and keeps the previous
+cursor. Investigate the sender filter and review older gaps separately.
 
-The push endpoint validates the secret in constant time, verifies the Gmail
-mailbox, reads `history.list` from the stored cursor, and sends only newly
-added messages through the existing idempotent ingestion service. Pub/Sub
-delivery IDs and provider message IDs are persisted to absorb retries. Keep
-`FUND_GMAIL_POLLING_ENABLED=true` as a recovery path because Gmail push
-notifications can be delayed or dropped. The token URL must be treated as a
-secret; OIDC-authenticated Pub/Sub push is preferred for production and can
-replace the shared-token mode without changing the ingestion contract.
+Push, renewal, startup, scheduled and manual scans share a MongoDB lease. A busy worker
+refuses concurrent delivery so Pub/Sub retries. Token-checked writes fence expired owners.
+Progress, delivery completion and success telemetry commit together on a MongoDB replica
+set. Individual bank records remain idempotent by provider ID across retries. The new
+lease heartbeat is additive. No migration is required, and rollback to the previous
+image preserves the existing cursor. Check lastPushSuccessAt and lastPushFailureAt
+after deployment. Wait until all replicas are updated before relying on fencing.
 
 ### Missing annual due periods and existing credit
 
