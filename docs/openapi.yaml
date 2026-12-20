@@ -343,6 +343,31 @@ paths:
       security: [{ basicAuth: [] }, { fundBearer: [] }]
       operationId: getGmailOAuthStatus
       responses: { '200': { description: Connection status without tokens, content: { application/json: { schema: { $ref: '#/components/schemas/GmailOAuthStatus' } } } } }
+  /admin/gmail/rescan:
+    post:
+      tags: [Admin]
+      security: [{ basicAuth: [] }, { fundBearer: [] }]
+      operationId: rescanGmail
+      description: Super Admin only. Rescan recent bank alerts and run normal reconciliation. Counts are not a count of new payments.
+      responses:
+        '200':
+          description: Aggregate counts only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fetched, rejected, matched, pending, failed]
+                properties:
+                  fetched: {type: integer, minimum: 0}
+                  rejected: {type: integer, minimum: 0}
+                  matched: {type: integer, minimum: 0}
+                  pending: {type: integer, minimum: 0}
+                  failed: {type: integer, minimum: 0}
+        '401': {description: Authentication required}
+        '403': {description: Super Admin required}
+        '409': {description: Scan already running}
+        '412': {description: Ingestion disabled or Gmail disconnected}
+        '502': {description: Mailbox scan failed}
   /admin/gmail/health:
     get:
       tags: [Admin]

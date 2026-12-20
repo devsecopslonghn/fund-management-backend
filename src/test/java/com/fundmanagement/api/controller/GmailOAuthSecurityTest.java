@@ -21,8 +21,14 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import java.net.URI;
+import com.fundmanagement.api.service.*;
+import com.fundmanagement.api.dto.ApiDtos.*;
+import java.util.List;
+import java.util.Optional;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
-@WebMvcTest(value = {GmailOAuthController.class, GmailOAuthLegacyCallbackController.class, GmailPubSubAdminController.class}, properties = {"app.security.admin-username=test-admin", "app.security.admin-password=test-only-password", "app.gmail.event-enabled=true"})
+@WebMvcTest(value = {GmailOAuthController.class, GmailOAuthLegacyCallbackController.class, GmailPubSubAdminController.class, GmailRescanController.class}, properties = {"app.security.admin-username=test-admin", "app.security.admin-password=test-only-password", "app.gmail.event-enabled=true", "app.gmail.enabled=true"})
 @Import(SecurityConfig.class)
 class GmailOAuthSecurityTest {
   @Autowired MockMvc mvc;
@@ -40,5 +46,53 @@ class GmailOAuthSecurityTest {
   @Test @WithMockUser(roles = "SUPER_ADMIN") void superAdminMayReadDiagnosticProjection() throws Exception {
     when(mailbox.diagnosticMessages("message-1", null)).thenReturn(java.util.List.of());
     mvc.perform(get("/api/v1/admin/gmail/pubsub/diagnostic-messages").param("messageId", "message-1")).andExpect(status().isOk());
+  }
+
+  @MockitoBean SettingsService settings;
+  @MockitoBean GmailPollingLeaseService leases;
+  @MockitoBean IngestionService ingestion;
+  private static final String SCAN = "/api/v1/admin/gmail/rescan";
+  private final GmailPollingLeaseService.LeaseHandle handle = new GmailPollingLeaseService.LeaseHandle("test", "lease");
+
+  private void connected() {
+    when(settings.ingestionStatus()).thenReturn(new IngestionStatusResponse(true,true,false,null,"gmail"));
+    when(oauth.status()).thenReturn(new GmailOAuthStatusResponse(true,true,null,null,null,null,null,null,null,null));
+  }
+  @Test void anonymousCannotScan() throws Exception {
+    mvc.perform(post(SCAN)).andExpect(status().isUnauthorized());
+  }
+  @Test @WithMockUser(roles="ADMIN") void adminCannotScan() throws Exception {
+    mvc.perform(post(SCAN)).andExpect(status().isForbidden());
+    verifyNoInteractions(mailbox);
+  }
+  @Test @WithMockUser(roles="SUPER_ADMIN") void disabledAndBusy() throws Exception {
+    when(settings.ingestionStatus()).thenReturn(new IngestionStatusResponse(false,true,false,null,"gmail"));
+    mvc.perform(post(SCAN)).andExpect(status().isPreconditionFailed());
+    connected();
+    when(leases.tryAcquire()).thenReturn(Optional.empty());
+    mvc.perform(post(SCAN)).andExpect(status().isConflict());
+    verifyNoInteractions(mailbox);
+  }
+  @Test @WithMockUser(roles="SUPER_ADMIN") void scanCountsActualResultsAndReleases() throws Exception {
+    connected();
+    when(leases.tryAcquire()).thenReturn(Optional.of(handle));
+    var messages = List.of("1","2","3").stream().map(id -> new MailboxIngestionPort.MailboxMessage(id,"payload")).toList();
+    when(mailbox.scanBankAlerts()).thenReturn(new GmailMailboxIngestionPort.FetchResult(messages,4,1));
+    var matched = mock(BankTransactionResponse.class);
+    when(matched.reconciliationStatus()).thenReturn("MATCHED");
+    var pending = mock(BankTransactionResponse.class);
+    when(pending.reconciliationStatus()).thenReturn("NEEDS_REVIEW");
+    when(ingestion.ingest(any())).thenReturn(matched).thenThrow(new IllegalArgumentException()).thenReturn(pending);
+    mvc.perform(post(SCAN)).andExpect(status().isOk()).andExpect(jsonPath("$.matched").value(1))
+        .andExpect(jsonPath("$.pending").value(1)).andExpect(jsonPath("$.failed").value(1))
+        .andExpect(jsonPath("$.rejected").value(1)).andExpect(jsonPath("$.fetched").value(4));
+    verify(leases).release(handle);
+  }
+  @Test @WithMockUser(roles="SUPER_ADMIN") void scanFailureStillReleases() throws Exception {
+    connected();
+    when(leases.tryAcquire()).thenReturn(Optional.of(handle));
+    when(mailbox.scanBankAlerts()).thenThrow(new IllegalStateException("private"));
+    mvc.perform(post(SCAN)).andExpect(status().isBadGateway());
+    verify(leases).release(handle);
   }
 }

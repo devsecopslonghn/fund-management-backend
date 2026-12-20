@@ -671,3 +671,9 @@ MongoDB connection properties now use `spring.mongodb.uri/database`; the
 `MONGODB_URI` and `MONGODB_DATABASE` deployment environment variables remain the
 same. Index configuration remains under `spring.data.mongodb`. No database
 migration or financial data rewrite is required for this dependency update.
+
+### Manual bank alert recovery (FR-E-01, FR-E-08, FR-E-09, FR-H-02)
+
+Super Admin can POST /api/v1/admin/gmail/rescan to run the bank search without waiting for the scheduler or modifying the push cursor. It uses the same polling lease, provider message IDs and reconciliation rules. The search covers account terms for 30 days and supplemental sender queries for 3 days, limited to 10 pages per query. MATCHED, IGNORED and REVERSED messages are skipped. The result counts reprocessed mail as well as new mail. A successful request does not certify that every transfer has been paid. Check pending items in Reconciliation. A timeout may leave processing in progress.
+
+Deploy backend before frontend. No schema change. Roll back frontend before backend. Rolling back code does not reverse ledger entries.

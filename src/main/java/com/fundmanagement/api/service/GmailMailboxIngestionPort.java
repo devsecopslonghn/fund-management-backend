@@ -94,7 +94,7 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       String from, String subject) {}
 
   private record GmailMessageMetadata(String threadId, Instant gmailInternalDate) {}
-  private record FetchResult(List<MailboxMessage> messages, int rawFetched, int rejected) {}
+  public record FetchResult(List<MailboxMessage> messages, int rawFetched, int rejected) {}
 
   private GmailDiagnosticMessage diagnose(String messageId, GmailMessageMetadata metadata, byte[] rawBytes, String expectedAccount) {
     MimeMessage mime = null;
@@ -238,14 +238,18 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
    * idempotent in {@link IngestionService}.
    */
   @Override public List<MailboxMessage> fetchSacombankMessages() {
+    return scanBankAlerts().messages();
+  }
+
+  public FetchResult scanBankAlerts() {
     String token = oauth.accessToken(); String mailbox = URLEncoder.encode(properties.getMonitoredMailbox(), StandardCharsets.UTF_8);
     String expectedAccount = settings.get().accountNumber() == null ? "" : settings.get().accountNumber().replaceAll("\\D", "");
-    if (expectedAccount.isBlank()) return List.of();
+    if (expectedAccount.isBlank()) throw new IllegalStateException("Missing receiving account");
     List<String> candidateIds = listMessageIds(mailbox, token, gmailSearchQuery(expectedAccount));
     // Keep the scan bounded by the configured account. A broad sender/subject
     // query can return hundreds of unrelated threaded messages and exhaust
     // Gmail API quota before the actual bank alert is inspected.
-    candidateIds.addAll(listMessageIds(mailbox, token, recentMailQuery(expectedAccount)));
+
     String senderFilter = properties.getSenderFilter();
     if (senderFilter != null && !senderFilter.isBlank()) {
       List<String> senderAccountIds = listMessageIds(mailbox, token, senderSearchQuery(senderFilter, expectedAccount));
@@ -257,7 +261,7 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
       candidateIds.addAll(listMessageIds(mailbox, token, senderSearchQuery(senderFilter)));
     }
     candidateIds = new ArrayList<>(new LinkedHashSet<>(candidateIds));
-    if (candidateIds.isEmpty()) return List.of();
+    if (candidateIds.isEmpty()) return new FetchResult(List.of(), 0, 0);
     // The list endpoint is cheap; raw MIME retrieval is not. Repeated 5s/30m
     // scans therefore fetch only provider IDs not already persisted locally.
     // A provider id is only terminally known after reconciliation is complete.
@@ -269,7 +273,7 @@ public class GmailMailboxIngestionPort implements MailboxIngestionPort {
     FetchResult result = fetchNewMessages(mailbox, token, candidateIds, known);
     log.info("Gmail mailbox scan candidates={} known={} rawFetched={} matched={} rejected={} configuredAccount={}",
         candidateIds.size(), known.size(), result.rawFetched(), result.messages().size(), result.rejected(), maskAccount(expectedAccount));
-    return result.messages();
+    return result;
   }
 
   private List<String> listMessageIds(String mailbox, String token, String query) {
