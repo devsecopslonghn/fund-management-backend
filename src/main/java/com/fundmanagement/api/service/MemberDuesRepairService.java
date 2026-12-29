@@ -84,9 +84,7 @@ public class MemberDuesRepairService {
             .thenComparing(p -> p.id)).toList();
     Map<String, DuePeriodDocument> eligible = new HashMap<>();
     for (DuePeriodDocument due : afterDues) {
-      String start = member.contributionStartMonth == null || member.contributionStartMonth.isBlank()
-          ? member.baselineMonth : member.contributionStartMonth;
-      if (ContributionPeriod.inPlan(due.month, start, 14)) eligible.put(due.id, due);
+      if (ContributionPeriod.required(member, due.month)) eligible.put(due.id, due);
     }
     Set<String> changedPayments = new HashSet<>();
     for (ManualPaymentDocument payment : ordered) {
@@ -206,7 +204,7 @@ public class MemberDuesRepairService {
     // Deliberately excludes contact information and raw bank messages.
     Map<String, Object> plan = new TreeMap<>();
     plan.put("id", member.id); plan.put("year", year); plan.put("version", member.version);
-    plan.put("baseline", member.baselineMonth); plan.put("start", member.contributionStartMonth);
+    plan.put("firstYearPeriods", member.firstYearPeriods); plan.put("baseline", member.baselineMonth); plan.put("start", member.contributionStartMonth);
     plan.put("rates", member.contributionRates); plan.put("seeds", member.initiallyPaidMonths);
     List<Object> bankState = bankRows.stream().map(b -> (Object) Arrays.asList(b.id, b.providerMessageId,
         b.amount, b.reconciliationStatus, b.matchedMemberId, b.matchedDuePeriodIds)).toList();

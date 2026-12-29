@@ -188,4 +188,15 @@ class DuesServiceTest {
 
   private DuePeriodDocument due(String id, String month, long due, long paid) { DuePeriodDocument value = new DuePeriodDocument(); value.id = id; value.month = month; value.amountDue = due; value.amountPaid = paid; value.status = paid >= due ? com.fundmanagement.api.domain.DueStatus.PAID : com.fundmanagement.api.domain.DueStatus.PARTIAL; return value; }
   private MemberDocument member(String id, String baseline) { MemberDocument member = new MemberDocument(); member.id = id; member.baselineMonth = baseline; member.status = MemberStatus.ACTIVE; return member; }
+
+  @Test void explicitFirstYearControlsGenerationWithoutChangingLaterYears() {
+    var m = member("first-year", "2027-01");
+    m.joinMonth = "2026-12";
+    m.firstYearPeriods = List.of("2026-13");
+    var plans = new AnnualDuePlanService(dues, memberService);
+    assertThat(plans.missing(m, 2026, List.of())).extracting(d -> d.month).containsExactly("2026-13");
+    assertThat(plans.missing(m, 2027, List.of())).hasSize(14);
+    m.firstYearPeriods = List.of();
+    assertThat(plans.missing(m, 2026, List.of())).isEmpty();
+  }
 }

@@ -8,7 +8,7 @@ import java.util.stream.IntStream;
 
 /** Canonical annual contribution period helpers.
  *
- * Periods 01..12 are calendar months. 13 and 14 are the two mandatory annual
+ * Periods 01..12 are calendar months. 13 and 14 are the two annual
  * bonus periods and intentionally must never be parsed as {@link YearMonth}.
  */
 public final class ContributionPeriod {
@@ -55,6 +55,25 @@ public final class ContributionPeriod {
   public static List<String> regularYearMonths(int year) {
     if (year < 2000 || year > 9999) throw new IllegalArgumentException("Year is invalid");
     return IntStream.rangeClosed(1, 12).mapToObj(ordinal -> key(year, ordinal)).toList();
+  }
+
+  public static boolean firstYear(MemberDocument member, int year) {
+    return member.joinMonth != null && isRegularMonth(member.joinMonth) && year(member.joinMonth) == year;
+  }
+
+  public static boolean waived(MemberDocument member, String period) {
+    return member.firstYearPeriods != null && period != null && isValid(period) && firstYear(member, year(period))
+        && period.compareTo(member.joinMonth) >= 0 && !member.firstYearPeriods.contains(period);
+  }
+
+  public static boolean required(MemberDocument member, String period) {
+    if (period == null || !isValid(period)) return false;
+    if (member.firstYearPeriods != null && firstYear(member, year(period))) {
+      return period.compareTo(member.joinMonth) >= 0 && member.firstYearPeriods.contains(period);
+    }
+    String start = member.contributionStartMonth == null || member.contributionStartMonth.isBlank()
+        ? member.baselineMonth : member.contributionStartMonth;
+    return start != null && isRegularMonth(start) && inPlan(period, start, 14);
   }
 
   /** Returns whether a period is in a first-year plan starting at a regular month. */

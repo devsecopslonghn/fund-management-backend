@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fundmanagement.api.domain.*;
 import com.fundmanagement.api.dto.MemberDuesRepairDtos;
+import com.fundmanagement.api.dto.ApiDtos;
 import com.fundmanagement.api.repository.*;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoCommandException;
@@ -653,5 +654,71 @@ class ReplicaSetAllocationTest {
   }
   private String snapshot() throws Exception {
     return mapper.writeValueAsString(List.of(members.findAll(), dues.findAll(), payments.findAll(), banks.findAll(), audits.findAll()));
+  }
+  @Autowired DashboardService dashboard;
+
+  @Test void decemberJoinUsesOnlyBonus13UntilNextYear() {
+    var created = memberService.create(new ApiDtos.MemberUpsertRequest("DEC01", "Synthetic December",
+        "test@example.org", null, "2026-12", null, 100000, MemberStatus.ACTIVE), "admin");
+    assertThat(created.baselineMonth()).isEqualTo("2027-01");
+    var board = dashboard.publicContributionBoard(2026).members().getFirst().duePeriods();
+    assertThat(board.subList(11, 14)).extracting(ApiDtos.PublicPaymentDashboardDue::displayStatus)
+        .containsExactly("WAIVED", "UNPAID", "WAIVED");
+    assertThat(board).extracting(ApiDtos.PublicPaymentDashboardDue::outstandingAmount)
+        .containsOnly(0L, 100000L);
+    assertThat(duesService.generate("2026-12").created()).isZero();
+    var options = duesService.publicPaymentOptionsByMember(null, "DEC01", 2026).duePeriods();
+    assertThat(options).extracting(ApiDtos.PublicDuePeriodResponse::month).containsExactly("2026-13");
+    var qr = duesService.createPublicIntent(new ApiDtos.PublicPaymentIntentRequest(
+        created.fullName(), created.memberCode(), List.of(options.getFirst().id())));
+    assertThat(qr.amount()).isEqualTo(100000);
+    var plan = duesService.listPaymentPlans(2026).content().getFirst();
+    assertThatThrownBy(() -> duesService.savePaymentPlan(created.id(), new ApiDtos.PaymentPlanRequest(
+        2026, "2027-01", 14, List.of(), plan.version(), List.of()), "admin"))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("active QR");
+    assertThat(duesService.generateYear(2026).created()).isZero();
+    assertThat(duesService.generateYear(2027).created()).isEqualTo(14);
+  }
+
+  @Test void waiversExcludeHistoricalUnpaidRowsFromQrFifoAndHistory() {
+    var m = member("EXCEPT");
+    var old = due(m, "2026-08", 100000, 0);
+    var request = new ApiDtos.PaymentPlanRequest(2026, "2026-08", 14, List.of(), m.version, List.of("2026-13"));
+    var saved = duesService.savePaymentPlan(m.id, request, "admin");
+    assertThat(saved.firstYearPeriods()).containsExactly("2026-13");
+    assertThat(duesService.detail(old.id).waived()).isTrue();
+    assertThatThrownBy(() -> duesService.savePaymentPlan(m.id, request, "admin")).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> duesService.createPublicIntent(new ApiDtos.PublicPaymentIntentRequest(
+        m.fullName, m.memberCode, List.of(old.id)))).isInstanceOf(IllegalArgumentException.class);
+    var history = duesService.publicPaymentHistory(m.memberCode, 2026);
+    assertThat(history.totalDue()).isEqualTo(100000);
+    paymentService.record(new ApiDtos.ManualPaymentRequest(m.id, 100000, Instant.parse("2026-12-10T00:00:00Z"),
+        "synthetic-first-year", "test"), "admin");
+    assertThat(dues.findById(old.id).orElseThrow().amountPaid).isZero();
+    assertThat(dues.findByMemberIdAndMonth(m.id, "2026-13").orElseThrow().amountPaid).isEqualTo(100000);
+    assertThatThrownBy(() -> duesService.savePaymentPlan(m.id, new ApiDtos.PaymentPlanRequest(
+        2026, "2026-08", 14, List.of(), saved.version(), List.of()), "admin"))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("paid");
+    assertThat(members.findById(m.id).orElseThrow().firstYearPeriods).containsExactly("2026-13");
+  }
+
+  @Test void legacyDecemberJoinKeepsHistoryUntilAdminSelectsPeriods() {
+    var m = member("LEGACY");
+    m.joinMonth = "2026-12";
+    m.contributionStartMonth = m.baselineMonth = "2027-01";
+    members.save(m);
+    assertThat(duesService.listPaymentPlans(2026).content().getFirst().periods()).isEmpty();
+    for (String invalid : List.of("2026-11", "2027-01", "2026-15")) {
+      assertThatThrownBy(() -> duesService.savePaymentPlan(m.id, new ApiDtos.PaymentPlanRequest(
+          2026, "2027-01", 14, List.of(), m.version, List.of(invalid)), "admin"))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    var empty = duesService.savePaymentPlan(m.id, new ApiDtos.PaymentPlanRequest(
+        2026, "2027-01", 14, List.of(), m.version, List.of()), "admin");
+    assertThat(empty.periods()).isEmpty();
+    var restored = duesService.savePaymentPlan(m.id, new ApiDtos.PaymentPlanRequest(
+        2026, "2027-01", 14, List.of(), empty.version(), List.of("2026-13", "2026-14")), "admin");
+    assertThat(restored.periods()).hasSize(2);
+    assertThat(duesService.listPaymentPlans(2027).content().getFirst().periods()).hasSize(14);
   }
 }

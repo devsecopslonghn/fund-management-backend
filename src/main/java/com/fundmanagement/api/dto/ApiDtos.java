@@ -30,7 +30,7 @@ public final class ApiDtos {
   }
   public record MemberPageResponse(List<MemberResponse> content, int page, int size, long totalElements) {}
   public record DuePeriodResponse(String id, String month, long amountDue, long amountPaid, DueStatus status, String notes) {}
-  public record AdminDuePeriodResponse(String id, String memberId, String month, long amountDue, long amountPaid, DueStatus status, String notes, Long version) {}
+  public record AdminDuePeriodResponse(String id, String memberId, String month, long amountDue, long amountPaid, DueStatus status, String notes, Long version, boolean waived) {}
   public record DuePeriodPageResponse(List<AdminDuePeriodResponse> content, int page, int size, long totalElements) {}
   public record DueAdjustmentRequest(@Min(0) long amountDue, @Size(max = 1000) String notes) {}
   /** Public response deliberately contains only the outstanding amount, never paid totals or history. */
@@ -78,9 +78,9 @@ public final class ApiDtos {
   public record PublicPaymentDetailResponse(String memberCode, String fullName, Integer year, long totalDue, long totalPaid, long outstandingAmount, List<PublicPaymentHistoryEntry> periods) {}
   /** Lightweight year board contract. It intentionally mirrors the legacy response so clients can migrate without a data-shape fork. */
   public record PublicContributionBoardResponse(long balance, long incomeThisMonth, long expenseThisMonth, List<MonthlySeriesResponse> monthlySeries, List<PublicPaymentDashboardMember> members, int year, List<String> months) {}
-  public record PaymentPlanRequest(@Min(2000) @Max(9999) int year, @NotBlank @Pattern(regexp = "^\\d{4}-(0[1-9]|1[0-2])$") String contributionStartMonth, @Min(1) @Max(14) Integer annualContributionMonths, List<@Pattern(regexp = "^\\d{4}-(0[1-9]|1[0-4])$") String> paidPeriods, Long expectedVersion) {}
+  public record PaymentPlanRequest(@Min(2000) @Max(9999) int year, @NotBlank @Pattern(regexp = "^\\d{4}-(0[1-9]|1[0-2])$") String contributionStartMonth, @Min(1) @Max(14) Integer annualContributionMonths, List<@Pattern(regexp = "^\\d{4}-(0[1-9]|1[0-4])$") String> paidPeriods, Long expectedVersion, List<@NotBlank String> firstYearPeriods) {}
   public record MasterPlanPeriod(String id, String period, long amountDue, long amountPaid, long outstandingAmount, DueStatus status, boolean seededPaid) {}
-  public record PaymentPlanResponse(String memberId, String memberCode, String fullName, int year, String contributionStartMonth, int annualContributionMonths, List<String> paidPeriods, List<MasterPlanPeriod> periods, Long version) {}
+  public record PaymentPlanResponse(String memberId, String memberCode, String fullName, int year, String contributionStartMonth, int annualContributionMonths, List<String> paidPeriods, List<MasterPlanPeriod> periods, Long version, List<String> firstYearPeriods) {}
   public record PaymentPlanPageResponse(List<PaymentPlanResponse> content, int year) {}
   public record DashboardResponse(long balance, long totalIncome, long totalExpense, int currentMonthCompliancePercent, long reviewCount, List<MonthlySeriesResponse> monthlySeries, List<MemberResponse> latePayers) {}
   public record SettingsResponse(long defaultContributionAmount, double autoReconciliationThreshold, String bankName, String bankCode, String accountNumber, String accountHolder, boolean dueSchedulerEnabled, boolean startupCatchUpEnabled, boolean ingestionEnabled, boolean gmailEnabled, String gmailSenderFilter, boolean smtpEnabled, String smtpHost, int smtpPort, String smtpFrom, int gmailBatchPollIntervalSeconds) {

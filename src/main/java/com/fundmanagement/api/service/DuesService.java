@@ -61,7 +61,7 @@ public class DuesService {
   public ApiDtos.GenerationResult generate(String month) {
     parseMonth(month); int created = 0, skipped = 0;
     for (MemberDocument member : members.findByStatus(MemberStatus.ACTIVE)) {
-      if (month.compareTo(member.baselineMonth) < 0) { skipped++; continue; }
+      if (!ContributionPeriod.required(member, month)) { skipped++; continue; }
       if (dues.findByMemberIdAndMonth(member.id, month).isPresent()) { skipped++; refreshAllocations(member); continue; }
       DuePeriodDocument due = new DuePeriodDocument(); due.memberId = member.id; due.month = month; due.amountDue = memberService.rateFor(member, month); due.amountPaid = initiallyPaid(member, month) ? due.amountDue : 0; due.status = status(due);
       // New payment flows identify the payer by the stable member code. Keep
@@ -79,10 +79,9 @@ public class DuesService {
     int created = 0, skipped = 0, initiallyPaid = 0;
     for (MemberDocument member : members.findByStatus(MemberStatus.ACTIVE)) {
       String start = member.contributionStartMonth == null || member.contributionStartMonth.isBlank() ? member.baselineMonth : member.contributionStartMonth;
-      int count = 14;
       ContributionPeriod.validateRegularMonth(start);
       for (String period : ContributionPeriod.yearPeriods(year)) {
-        if (!ContributionPeriod.inPlan(period, start, count)) { skipped++; continue; }
+        if (!ContributionPeriod.required(member, period)) { skipped++; continue; }
         if (dues.findByMemberIdAndMonth(member.id, period).isPresent()) { skipped++; continue; }
         DuePeriodDocument due = new DuePeriodDocument(); due.memberId = member.id; due.month = period; due.amountDue = memberService.rateFor(member, due.month); due.amountPaid = initiallyPaid(member, due.month) ? due.amountDue : 0; due.seededPaid = due.amountPaid > 0; due.status = status(due);
         try { dues.save(due); created++; if (due.amountPaid > 0) initiallyPaid++; } catch (DuplicateKeyException duplicate) { skipped++; }
@@ -107,34 +106,76 @@ public class DuesService {
    * payment, income, or bank allocation is created.
    */
   public ApiDtos.PaymentPlanResponse savePaymentPlan(String memberId, ApiDtos.PaymentPlanRequest request, String actor) {
+    if (financialTransactions == null) return savePlan(memberId, request, actor);
+    return financialTransactions.run(() -> savePlan(memberId, request, actor));
+  }
+
+  private ApiDtos.PaymentPlanResponse savePlan(String memberId, ApiDtos.PaymentPlanRequest request, String actor) {
     validateYear(request.year());
     MemberDocument member = members.findById(memberId).orElseThrow(() -> new IllegalArgumentException("Member not found"));
     if (request.expectedVersion() != null && member.version != null && !request.expectedVersion().equals(member.version)) {
-      throw new org.springframework.dao.OptimisticLockingFailureException("Member payment plan was changed by another user");
+      throw new IllegalStateException("Member payment plan was changed by another user");
     }
     String start = request.contributionStartMonth();
     ContributionPeriod.validateRegularMonth(start);
-    if (Integer.parseInt(start.substring(0, 4)) > request.year()) throw new IllegalArgumentException("Contribution start month cannot be after plan year");
+    if (Integer.parseInt(start.substring(0, 4)) > request.year()
+        && !(ContributionPeriod.firstYear(member, request.year()) && start.equals(planStart(member)))) throw new IllegalArgumentException("Contribution start month cannot be after plan year");
     int count = request.annualContributionMonths() == null ? 14 : request.annualContributionMonths();
     if (count < 1 || count > 14) throw new IllegalArgumentException("annualContributionMonths must be between 1 and 14");
     count = 14;
+    Map<String, Object> before = planAudit(member, request.year());
+    if (request.firstYearPeriods() != null) {
+      if (!ContributionPeriod.firstYear(member, request.year()) || !start.equals(planStart(member))) {
+        throw new IllegalArgumentException("First-year selection requires the original start and join year");
+      }
+      if (member.version != null && request.expectedVersion() == null) throw new IllegalStateException("Missing plan version");
+      var selection = request.firstYearPeriods();
+      if (selection.size() > 14 || new HashSet<>(selection).size() != selection.size()) {
+        throw new IllegalArgumentException("Invalid period selection");
+      }
+      for (String period : selection) {
+        ContributionPeriod.validate(period);
+        if (ContributionPeriod.year(period) != request.year() || period.compareTo(member.joinMonth) < 0) {
+          throw new IllegalArgumentException("Period outside first year");
+        }
+      }
+      member.firstYearPeriods = selection.stream().sorted().toList();
+    }
+    member.contributionStartMonth = start;
     List<String> paid = request.paidPeriods() == null ? List.of() : request.paidPeriods().stream().distinct().sorted(ContributionPeriod.comparator()).toList();
-    for (String period : paid) { ContributionPeriod.validate(period); if (ContributionPeriod.year(period) != request.year()) throw new IllegalArgumentException("paidPeriods must belong to the requested year"); if (!ContributionPeriod.inPlan(period, start, count)) throw new IllegalArgumentException("paidPeriods contains a period outside the configured plan"); }
-    Map<String, Object> before = Map.of("contributionStartMonth", planStart(member), "annualContributionMonths", planMonths(member), "initiallyPaidMonths", member.initiallyPaidMonths == null ? List.of() : List.copyOf(member.initiallyPaidMonths));
+    for (String period : paid) { ContributionPeriod.validate(period); if (ContributionPeriod.year(period) != request.year()) throw new IllegalArgumentException("paidPeriods must belong to the requested year"); if (!ContributionPeriod.required(member, period)) throw new IllegalArgumentException("paidPeriods contains a period outside the configured plan"); }
     List<DuePeriodDocument> existing = dues.findPlanByMemberIdAndMonthBetween(member.id, ContributionPeriod.key(request.year(), 1), ContributionPeriod.key(request.year(), 14));
     Map<String, DuePeriodDocument> byPeriod = existing.stream().collect(java.util.stream.Collectors.toMap(d -> d.month, d -> d, (a, b) -> a));
+    if (member.firstYearPeriods != null && ContributionPeriod.firstYear(member, request.year())) {
+      var excluded = existing.stream().filter(d -> ContributionPeriod.waived(member, d.month)).toList();
+      if (excluded.stream().anyMatch(d -> d.amountPaid > 0 || d.seededPaid || (d.payments != null && !d.payments.isEmpty()))
+          || (member.initiallyPaidMonths != null && member.initiallyPaidMonths.stream().anyMatch(m -> ContributionPeriod.waived(member, m)))) {
+        throw new IllegalStateException("Cannot waive paid periods");
+      }
+      if (!excluded.isEmpty()) {
+        Set<String> ids = excluded.stream().map(d -> d.id).collect(java.util.stream.Collectors.toSet());
+        if (intents.findByMemberId(member.id).stream().anyMatch(i ->
+            (i.status == IntentStatus.PENDING || i.status == IntentStatus.PARTIAL)
+            && (i.expiresAt == null || i.expiresAt.isAfter(Instant.now()))
+            && i.duePeriodIds.stream().anyMatch(ids::contains))) {
+          throw new IllegalStateException("Cannot waive a period with an active QR");
+        }
+        // Version-check old rows against concurrent allocations. Preserve all historical amounts.
+        excluded.forEach(dues::save);
+      }
+    }
     for (String period : ContributionPeriod.yearPeriods(request.year())) {
-      if (!ContributionPeriod.inPlan(period, start, count)) continue;
+      if (!ContributionPeriod.required(member, period)) continue;
       DuePeriodDocument due = byPeriod.get(period);
       boolean shouldSeed = paid.contains(period);
       if (due == null) {
         due = new DuePeriodDocument(); due.memberId = member.id; due.month = period; due.amountDue = memberService.rateFor(member, period); due.amountPaid = shouldSeed ? due.amountDue : 0; due.seededPaid = shouldSeed; due.status = status(due); dues.save(due); byPeriod.put(period, due);
       } else {
+        if (!due.seededPaid && due.amountPaid > 0 && !shouldSeed) continue;
         if (due.amountDue <= 0) due.amountDue = memberService.rateFor(member, period);
         if (shouldSeed && due.amountPaid > 0 && due.amountPaid < due.amountDue && !due.seededPaid) throw new IllegalArgumentException("Cannot seed a partially paid period");
         if (shouldSeed && due.amountPaid == 0) { due.amountPaid = due.amountDue; due.seededPaid = true; }
         if (!shouldSeed && due.seededPaid && due.payments != null && due.payments.isEmpty()) { due.amountPaid = 0; due.seededPaid = false; }
-        if (!shouldSeed && due.amountPaid > 0 && !due.seededPaid) throw new IllegalArgumentException("Cannot downgrade a ledger-paid period");
         due.status = status(due); dues.save(due);
       }
     }
@@ -148,9 +189,10 @@ public class DuesService {
     retained = retained.stream().distinct().sorted(ContributionPeriod.comparator()).toList();
     member.initiallyPaidMonths = new java.util.ArrayList<>(retained);
     persistPlanMember(member, start, count, retained);
-    Map<String, Object> after = Map.of("contributionStartMonth", start, "annualContributionMonths", count, "initiallyPaidMonths", List.copyOf(retained));
+    Map<String, Object> after = planAudit(member, request.year());
     if (audit != null) audit.record(actor == null ? "unknown" : actor, "PAYMENT_PLAN_SAVED", "member", member.id, before, after);
-    refreshAllocations(member);
+    if (member.firstYearPeriods == null) refreshAllocations(member);
+    else if (paymentService != null) paymentService.allocateMemberCredits(member.id, request.year(), actor);
     return paymentPlanResponse(member, request.year());
   }
 
@@ -168,10 +210,11 @@ public class DuesService {
     Update update = new Update()
         .set("contributionStartMonth", start)
         .set("annualContributionMonths", count)
+        .set("firstYearPeriods", member.firstYearPeriods)
         .set("initiallyPaidMonths", retained)
         .set("version", 1L);
     if (mongoTemplate.updateFirst(query, update, MemberDocument.class).getMatchedCount() != 1) {
-      throw new org.springframework.dao.OptimisticLockingFailureException("Member payment plan was changed by another user");
+      throw new IllegalStateException("Member payment plan was changed by another user");
     }
     member.version = 1L;
   }
@@ -182,15 +225,25 @@ public class DuesService {
     List<DuePeriodDocument> existing = dues.findPlanByMemberIdAndMonthBetween(member.id, ContributionPeriod.key(year, 1), ContributionPeriod.key(year, 14));
     Map<String, DuePeriodDocument> byPeriod = existing.stream().collect(java.util.stream.Collectors.toMap(d -> d.month, d -> d, (a, b) -> a));
     List<String> paid = member.initiallyPaidMonths == null ? List.of() : member.initiallyPaidMonths.stream().filter(ContributionPeriod::isValid).filter(value -> ContributionPeriod.year(value) == year).sorted(ContributionPeriod.comparator()).toList();
-    List<ApiDtos.MasterPlanPeriod> periods = ContributionPeriod.yearPeriods(year).stream().filter(period -> safeInPlan(period, start, count)).map(period -> {
+    List<ApiDtos.MasterPlanPeriod> periods = ContributionPeriod.yearPeriods(year).stream().filter(period -> ContributionPeriod.required(member, period)).map(period -> {
       DuePeriodDocument due = byPeriod.get(period);
-      if (due == null) return new ApiDtos.MasterPlanPeriod(null, period, 0, 0, 0, null, paid.contains(period));
+      if (due == null) {
+        long amount = memberService.rateFor(member, period);
+        boolean seeded = paid.contains(period);
+        return new ApiDtos.MasterPlanPeriod(null, period, amount, seeded ? amount : 0, seeded ? 0 : amount, null, seeded);
+      }
       return new ApiDtos.MasterPlanPeriod(due.id, period, due.amountDue, due.amountPaid, Math.max(0, due.amountDue - due.amountPaid), due.status, due.seededPaid);
     }).toList();
-    return new ApiDtos.PaymentPlanResponse(member.id, member.memberCode, member.fullName, year, start, count, paid, periods, member.version);
+    return new ApiDtos.PaymentPlanResponse(member.id, member.memberCode, member.fullName, year, start, count, paid, periods, member.version,
+        ContributionPeriod.firstYear(member, year) ? member.firstYearPeriods : null);
   }
 
-  private boolean safeInPlan(String period, String start, int count) { return start != null && !start.isBlank() && ContributionPeriod.isRegularMonth(start) && ContributionPeriod.inPlan(period, start, count); }
+  private Map<String, Object> planAudit(MemberDocument member, int year) {
+    return Map.of("contributionStartMonth", planStart(member), "annualContributionMonths", planMonths(member),
+        "initiallyPaidMonths", member.initiallyPaidMonths == null ? List.of() : List.copyOf(member.initiallyPaidMonths),
+        "year", year, "requiredPeriods", ContributionPeriod.yearPeriods(year).stream()
+            .filter(p -> ContributionPeriod.required(member, p)).toList());
+  }
   private String planStart(MemberDocument member) { return member.contributionStartMonth == null || member.contributionStartMonth.isBlank() ? member.baselineMonth : member.contributionStartMonth; }
   private int planMonths(MemberDocument member) { return 14; }
   private void validateYear(int year) { if (year < 2000 || year > 9999) throw new IllegalArgumentException("Year is invalid"); }
@@ -199,7 +252,10 @@ public class DuesService {
     if (page < 0 || size < 1) throw new IllegalArgumentException("Invalid page or size");
     PageRequest request = PageRequest.of(page, Math.min(size, 100), Sort.by("month").ascending());
     Page<DuePeriodDocument> result = month != null && !month.isBlank() ? dues.findByMonth(month, request) : memberId != null && !memberId.isBlank() ? dues.findByMemberId(memberId, request) : dues.findAllBy(request);
-    return new ApiDtos.DuePeriodPageResponse(result.getContent().stream().map(this::adminResponse).toList(), result.getNumber(), result.getSize(), result.getTotalElements());
+    var byId = members.findAllById(result.getContent().stream().map(d -> d.memberId).distinct().toList())
+        .stream().collect(java.util.stream.Collectors.toMap(m -> m.id, m -> m));
+    return new ApiDtos.DuePeriodPageResponse(result.getContent().stream().map(d ->
+        adminResponse(d, byId.containsKey(d.memberId) && ContributionPeriod.waived(byId.get(d.memberId), d.month))).toList(), result.getNumber(), result.getSize(), result.getTotalElements());
   }
 
   public ApiDtos.AdminDuePeriodResponse detail(String id) { return adminResponse(dues.findById(id).orElseThrow(() -> new IllegalArgumentException("Due period not found"))); }
@@ -207,13 +263,25 @@ public class DuesService {
   public ApiDtos.AdminDuePeriodResponse adjust(String id, ApiDtos.DueAdjustmentRequest request, String actor) {
     DuePeriodDocument due = dues.findById(id).orElseThrow(() -> new IllegalArgumentException("Due period not found"));
     Map<String, Object> before = Map.of("amountDue", due.amountDue, "amountPaid", due.amountPaid, "status", due.status.name(), "notes", due.notes == null ? "" : due.notes);
+    if (isWaived(due)) throw new IllegalStateException("Adjust the plan before changing waived periods");
     due.amountDue = request.amountDue(); due.notes = request.notes() == null || request.notes().isBlank() ? null : request.notes().trim(); due.status = status(due); dues.save(due);
     Map<String, Object> after = Map.of("amountDue", due.amountDue, "amountPaid", due.amountPaid, "status", due.status.name(), "notes", due.notes == null ? "" : due.notes);
     auditRecord(actor, "DUE_PERIOD_ADJUSTED", "due_period", due.id, before, after);
     return adminResponse(due);
   }
 
-  private ApiDtos.AdminDuePeriodResponse adminResponse(DuePeriodDocument due) { return new ApiDtos.AdminDuePeriodResponse(due.id, due.memberId, due.month, due.amountDue, due.amountPaid, due.status, due.notes, due.version); }
+  private boolean isWaived(DuePeriodDocument due) {
+    return members.findById(due.memberId).map(m -> ContributionPeriod.waived(m, due.month)).orElse(false);
+  }
+
+  private ApiDtos.AdminDuePeriodResponse adminResponse(DuePeriodDocument due) {
+    return adminResponse(due, isWaived(due));
+  }
+
+  private ApiDtos.AdminDuePeriodResponse adminResponse(DuePeriodDocument due, boolean waived) {
+    return new ApiDtos.AdminDuePeriodResponse(due.id, due.memberId, due.month, waived ? 0 : due.amountDue,
+        due.amountPaid, waived ? null : due.status, due.notes, due.version, waived);
+  }
   private DueStatus status(DuePeriodDocument due) { if (due.amountPaid == 0) return DueStatus.UNPAID; if (due.amountPaid < due.amountDue) return DueStatus.PARTIAL; if (due.amountPaid == due.amountDue) return DueStatus.PAID; return DueStatus.OVERPAID; }
   private void auditRecord(String actor, String action, String type, String id, Map<String, Object> before, Map<String, Object> after) { if (audit != null) audit.record(actor, action, type, id, before, after); }
   /** Resolve an anonymous payer by normalized name; a member code is mandatory for collisions. */
@@ -224,7 +292,7 @@ public class DuesService {
       return new ApiDtos.PublicPaymentOptionsResponse(true, matches.stream().map(m -> new ApiDtos.PublicMemberMatch(m.fullName, m.memberCode)).toList(), List.of());
     }
     MemberDocument member = resolvePublicMember(matches, request.memberCode());
-    List<ApiDtos.PublicDuePeriodResponse> payable = dues.findByMemberIdOrderByMonthAsc(member.id).stream().filter(p -> inMemberPlan(member, p.month)).filter(this::hasOutstanding).map(p -> new ApiDtos.PublicDuePeriodResponse(p.id, p.month, outstanding(p))).toList();
+    List<ApiDtos.PublicDuePeriodResponse> payable = dues.findByMemberIdOrderByMonthAsc(member.id).stream().filter(p -> ContributionPeriod.required(member, p.month)).filter(this::hasOutstanding).map(p -> new ApiDtos.PublicDuePeriodResponse(p.id, p.month, outstanding(p))).toList();
     recordAudit("PUBLIC_PAYMENT_LOOKUP", member.id);
     return new ApiDtos.PublicPaymentOptionsResponse(false, List.of(new ApiDtos.PublicMemberMatch(member.fullName, isBlank(request.memberCode()) ? null : member.memberCode)), payable);
   }
@@ -243,7 +311,7 @@ public class DuesService {
     validateOptionalYear(year);
     List<DuePeriodDocument> periods = dues.findByMemberIdOrderByMonthAsc(member.id).stream()
         .filter(period -> year == null || (period.month != null && period.month.startsWith(year + "-")))
-        .filter(period -> inMemberPlan(member, period.month))
+        .filter(period -> ContributionPeriod.required(member, period.month))
         .toList();
     long totalDue = 0;
     long totalPaid = 0;
@@ -298,7 +366,7 @@ public class DuesService {
     if (year != null) ensureYearPlan(member, year);
     List<ApiDtos.PublicDuePeriodResponse> payable = dues.findPublicByMemberIdOrderByMonthAsc(member.id).stream()
         .filter(p -> year == null || (p.month != null && p.month.startsWith(year + "-")))
-        .filter(p -> inMemberPlan(member, p.month))
+        .filter(p -> ContributionPeriod.required(member, p.month))
         .filter(this::hasOutstanding)
         .map(p -> new ApiDtos.PublicDuePeriodResponse(p.id, p.month, outstanding(p))).toList();
     recordAudit("PUBLIC_PAYMENT_LOOKUP", member.id);
@@ -307,6 +375,15 @@ public class DuesService {
 
   /** Creates a server-priced, expiring intent without requiring a member login. */
   public ApiDtos.PublicPaymentIntentResponse createPublicIntent(ApiDtos.PublicPaymentIntentRequest request) {
+    PaymentIntentDocument intent = financialTransactions == null ? priceIntent(request)
+        : financialTransactions.run(() -> priceIntent(request));
+    if (detectionWindow != null) detectionWindow.open(java.time.Duration.ofMinutes(5));
+    triggerImmediateGmailPoll();
+    recordAudit("PUBLIC_PAYMENT_INTENT_CREATED", intent.memberId);
+    return toPublicResponse(intent);
+  }
+
+  private PaymentIntentDocument priceIntent(ApiDtos.PublicPaymentIntentRequest request) {
     List<MemberDocument> matches = matchingPublicMembers(request.fullName());
     if (matches.isEmpty()) throw new IllegalArgumentException("No matching member found");
     MemberDocument member = resolvePublicMember(matches, request.memberCode());
@@ -315,8 +392,8 @@ public class DuesService {
     if (requested.size() != requestedIds.size()) throw new IllegalArgumentException("Due periods must not be duplicated");
     List<DuePeriodDocument> periods = dues.findByMemberIdAndIdIn(member.id, requested);
     if (periods.size() != requested.size()) throw new IllegalArgumentException("One or more due periods are invalid");
-    if (periods.stream().anyMatch(period -> !inMemberPlan(member, period.month))) {
-      throw new IllegalArgumentException("Selected due periods are before the member baseline");
+    if (periods.stream().anyMatch(period -> !ContributionPeriod.required(member, period.month))) {
+      throw new IllegalArgumentException("Selected due periods are outside the member plan");
     }
     Set<String> planYears = periods.stream().map(p -> p.month == null || p.month.length() < 4 ? "" : p.month.substring(0, 4)).collect(java.util.stream.Collectors.toSet());
     if (planYears.size() != 1 || planYears.contains("")) throw new IllegalArgumentException("A payment plan must stay within one calendar year");
@@ -333,10 +410,11 @@ public class DuesService {
     // referenceYear remains metadata for historical reporting and allocation.
     intent.transferContent = member.memberCode;
     intent.createdAt = Instant.now(); intent.expiresAt = intent.createdAt.plusSeconds(properties.getPaymentIntentMinutes() * 60L); intent.status = IntentStatus.PENDING; intents.save(intent);
-    if (detectionWindow != null) detectionWindow.open(java.time.Duration.ofMinutes(5));
-    triggerImmediateGmailPoll();
-    recordAudit("PUBLIC_PAYMENT_INTENT_CREATED", member.id);
-    return toPublicResponse(intent);
+    // Serialize QR creation against concurrent waivers of the same first-year rows.
+    if (financialTransactions != null && ContributionPeriod.firstYear(member, intent.referenceYear)) {
+      periods.forEach(dues::save);
+    }
+    return intent;
   }
   public ApiDtos.DuePeriodResponse toResponse(DuePeriodDocument p) { return new ApiDtos.DuePeriodResponse(p.id, p.month, p.amountDue, p.amountPaid, p.status, p.notes); }
   public ApiDtos.PublicPaymentIntentStatusResponse publicIntentStatus(String id) {
@@ -355,17 +433,14 @@ public class DuesService {
   private List<String> resolveSelection(MemberDocument member, ApiDtos.PublicPaymentIntentRequest request) {
     String mode = request.selectionMode() == null || request.selectionMode().isBlank() ? "EXPLICIT" : request.selectionMode();
     if ("EXPLICIT".equals(mode)) return request.duePeriodIds() == null ? List.of() : request.duePeriodIds();
-    List<DuePeriodDocument> outstanding = dues.findByMemberIdOrderByMonthAsc(member.id).stream().filter(p -> inMemberPlan(member, p.month)).filter(this::hasOutstanding).sorted(Comparator.comparing(p -> p.month)).toList();
+    List<DuePeriodDocument> outstanding = dues.findByMemberIdOrderByMonthAsc(member.id).stream().filter(p -> ContributionPeriod.required(member, p.month)).filter(this::hasOutstanding).sorted(Comparator.comparing(p -> p.month)).toList();
     if ("ALL_OUTSTANDING".equals(mode)) return outstanding.stream().map(p -> p.id).toList();
     if ("MONTH_COUNT".equals(mode)) { if (request.monthCount() == null) throw new IllegalArgumentException("monthCount is required"); return outstanding.stream().limit(request.monthCount()).map(p -> p.id).toList(); }
     if ("THROUGH_MONTH".equals(mode)) { if (request.throughMonth() == null) throw new IllegalArgumentException("throughMonth is required"); ContributionPeriod.validate(request.throughMonth()); return outstanding.stream().filter(p -> ContributionPeriod.comparator().compare(p.month, request.throughMonth()) <= 0).map(p -> p.id).toList(); }
     throw new IllegalArgumentException("Unsupported payment selection mode");
   }
   private boolean initiallyPaid(MemberDocument member, String month) { return member.initiallyPaidMonths != null && member.initiallyPaidMonths.contains(month); }
-  private boolean inMemberPlan(MemberDocument member, String period) {
-    String start = member.contributionStartMonth == null || member.contributionStartMonth.isBlank() ? member.baselineMonth : member.contributionStartMonth;
-    return start != null && ContributionPeriod.isRegularMonth(start) && period != null && ContributionPeriod.isValid(period) && ContributionPeriod.inPlan(period, start, 14);
-  }
+
   /**
    * Materializes the member's configured annual master plan before returning
    * payment options. The board may project missing periods for display, but a

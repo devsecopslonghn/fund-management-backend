@@ -53,6 +53,10 @@ public class MemberService {
     MemberDocument member = new MemberDocument();
     apply(member, request);
     if (aliases != null) aliases.checkCode(member);
+    if (member.joinMonth.endsWith("-12") && member.initiallyPaidMonths.stream()
+        .noneMatch(period -> ContributionPeriod.year(period) == ContributionPeriod.year(member.joinMonth))) {
+      member.firstYearPeriods = List.of(ContributionPeriod.key(ContributionPeriod.year(member.joinMonth), 13));
+    }
     member.createdAt = Instant.now();
     member.updatedAt = member.createdAt;
     members.save(member);
@@ -108,7 +112,10 @@ public class MemberService {
   }
 
   public long rateFor(MemberDocument member, String month) {
-    String rateMonth = ContributionPeriod.rateMonth(month);
+    // A first-year bonus may precede the first calendar rate (December join, January baseline).
+    String rateMonth = member.firstYearPeriods != null && member.firstYearPeriods.contains(month)
+        && member.baselineMonth != null && ContributionPeriod.rateMonth(month).compareTo(member.baselineMonth) < 0
+        ? member.baselineMonth : ContributionPeriod.rateMonth(month);
     return rates(member).stream()
         .filter(rate -> rate.effectiveFrom.compareTo(rateMonth) <= 0
             && (rate.effectiveTo == null || rate.effectiveTo.compareTo(rateMonth) >= 0))
@@ -172,6 +179,9 @@ public class MemberService {
     member.normalizedFullName = normalizeName(member.fullName);
     member.email = request.email().trim().toLowerCase();
     member.phone = blankToNull(request.phone());
+    if (member.firstYearPeriods != null && !request.joinMonth().equals(member.joinMonth)) {
+      throw new IllegalStateException("Cannot move the join month of a configured first-year plan");
+    }
     member.joinMonth = request.joinMonth();
     member.baselineMonth = baseline;
     member.contributionStartMonth = start;

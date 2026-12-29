@@ -114,7 +114,7 @@ public class PaymentService {
     if (payment.reversed) throw new IllegalStateException("Payment has been reversed");
     if (!payment.memberId.equals(member.id) || payment.amount != amount) throw new IllegalStateException("Idempotency key was already used for a different payment");
     payment.allocationMode = "INTENT";
-    applySelected(payment, intent.duePeriodIds);
+    applySelected(member, payment, intent.duePeriodIds);
     if (payment.unallocatedAmount != 0) throw new IllegalStateException("Intent allocation does not cover the payment amount");
     updateIntentStatuses(member.id);
     payment.recordedBy = actor; payments.save(payment);
@@ -200,6 +200,7 @@ public class PaymentService {
   }
   private void reallocateMemberPaymentsInternal(MemberDocument member, String actor, String reason) {
     List<DuePeriodDocument> periods = dues.findByMemberIdOrderByMonthAsc(member.id).stream()
+        .filter(d -> !ContributionPeriod.waived(member, d.month))
         .sorted(Comparator.comparing(due -> due.month == null ? "" : due.month,
             ContributionPeriod.comparator()))
         .toList();
@@ -338,20 +339,20 @@ public class PaymentService {
   }
   private void applyOutstanding(ManualPaymentDocument payment, Integer year) {
     List<DuePeriodDocument> periods = dues.findByMemberIdOrderByMonthAsc(payment.memberId);
-    if (year != null && annualPlans != null) {
+    if (annualPlans != null) {
       MemberDocument member = members.get(payment.memberId);
-      String start = member.contributionStartMonth == null || member.contributionStartMonth.isBlank() ? member.baselineMonth : member.contributionStartMonth;
-      periods = periods.stream().filter(d -> ContributionPeriod.inPlan(d.month, start, 14)).toList();
+      periods = periods.stream().filter(d -> year == null ? !ContributionPeriod.waived(member, d.month) : ContributionPeriod.required(member, d.month)).toList();
     }
     for (DuePeriodDocument due : FifoAllocator.allocateRemaining(payment, periods, year,
         Instant.now(), year == null ? "manual" : "automatic")) dues.save(due);
   }
 
-  private void applySelected(ManualPaymentDocument payment, List<String> duePeriodIds) {
+  private void applySelected(MemberDocument member, ManualPaymentDocument payment, List<String> duePeriodIds) {
     long alreadyAllocated = payment.allocations.stream().mapToLong(a -> a.amount).sum();
     long remaining = Math.subtractExact(payment.amount, alreadyAllocated);
     if (remaining == 0) { payment.unallocatedAmount = 0; return; }
     List<DuePeriodDocument> periods = dues.findByMemberIdAndIdIn(payment.memberId, new java.util.HashSet<>(duePeriodIds)).stream()
+        .filter(d -> !ContributionPeriod.waived(member, d.month))
         .sorted(Comparator.comparing(p -> p.month == null ? "" : p.month)).toList();
     if (periods.size() != new java.util.HashSet<>(duePeriodIds).size()) throw new IllegalArgumentException("Intent contains a due period for another member");
     long available = periods.stream().mapToLong(due -> Math.max(0, due.amountDue - due.amountPaid)).sum();

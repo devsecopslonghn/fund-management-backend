@@ -24,6 +24,8 @@ public class MemberDocument {
   /** Master contribution plan entered during import/member creation. */
   public String contributionStartMonth;
   public Integer annualContributionMonths;
+  /** Null preserves the legacy start-month plan. Empty explicitly waives the whole first year. */
+  public List<String> firstYearPeriods;
   public List<String> initiallyPaidMonths = new ArrayList<>();
   @Indexed public MemberStatus status;
   public List<ContributionRate> contributionRates = new ArrayList<>();

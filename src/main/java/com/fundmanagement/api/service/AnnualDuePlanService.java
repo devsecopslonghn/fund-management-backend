@@ -39,7 +39,7 @@ public class AnnualDuePlanService {
     var known = new HashSet<>(existing.stream().map(due -> due.month).toList());
     List<DuePeriodDocument> result = new ArrayList<>();
     for (String period : periods) {
-      if (!ContributionPeriod.inPlan(period, start, 14) || known.contains(period)) continue;
+      if (!ContributionPeriod.required(member, period) || known.contains(period)) continue;
       DuePeriodDocument due = new DuePeriodDocument();
       due.memberId = member.id; due.month = period; due.amountDue = members.rateFor(member, period);
       due.seededPaid = member.initiallyPaidMonths != null && member.initiallyPaidMonths.contains(period);

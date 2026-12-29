@@ -150,8 +150,15 @@ Each QR plan is scoped to one calendar year; a cross-year prepayment is split in
 one QR per year so the reference and allocation remain unambiguous.
 
 The canonical annual plan has fourteen ordered periods: `YYYY-01` through
-`YYYY-12` are calendar months and `YYYY-13`/`YYYY-14` are mandatory bonus
-periods. Bonus keys are period identifiers, not `YearMonth` values. Admins can
+`YYYY-12` are calendar months and `YYYY-13`/`YYYY-14` are bonus periods.
+For FR-A-01/03 and FR-B-01 the join year supports an explicit list of required
+periods from the join month onward. New December members default to period 13
+alone, priced at the initial rate even with a January baseline. Other years
+keep their normal schedule. Optional members.firstYearPeriods is absent on
+legacy plans until an admin selects periods. No backfill or index is needed.
+WAIVED cells carry no debt and cannot be paid. Review PAYMENT_PLAN_SAVED audit
+events after release. Roll back the UI first. Keep a compatible API while
+explicit plans exist, correcting them through the audited plan editor. Bonus keys are period identifiers, not `YearMonth` values. Admins can
 manage this master plan at `GET /api/v1/admin/payment-plans?year=YYYY` and
 `PUT /api/v1/admin/members/{memberId}/payment-plan`; saving is idempotent,
 audited with before/after provenance, materializes due periods, and seeds
